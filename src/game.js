@@ -66,11 +66,11 @@ export class SubwayGame {
     // Reusable scratch vector to avoid per-frame allocations
     this._tmpVec = new THREE.Vector3();
 
-    // Entities (Real rigged & skeletally-animated GLB characters)
-    this.runner = new RunnerEntity(this.save.data.equippedCharacter, this.save.data.equippedBoard, this.models);
+    // Entities (Pixar-styled characters matching user concept art + GLB Yutani)
+    this.runner = new RunnerEntity(this.save.data.equippedCharacter, this.save.data.equippedBoard, this.models, this.textures);
     this.world.scene.add(this.runner.group);
 
-    this.chaser = new ChaserEntity(this.models);
+    this.chaser = new ChaserEntity(this.models, this.textures);
     this.world.scene.add(this.chaser.group);
 
     this.spawner = new TrackSpawner(this.world.scene, this.textures);

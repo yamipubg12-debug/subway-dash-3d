@@ -327,7 +327,7 @@ export class TrackSpawner {
   }
 
   _spawnCoin(laneIdx, z, y = 1.05, isSky = false) {
-    const mesh = createCoinMesh();
+    const mesh = createCoinMesh(this.textures);
     mesh.position.set(LANES[laneIdx], y, z);
     this.scene.add(mesh);
     this.coins.push({

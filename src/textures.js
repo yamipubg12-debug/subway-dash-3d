@@ -18,11 +18,11 @@ function mulberry32(seed) {
   };
 }
 
-function finalizeCanvasTex(canvas, repeatX = 1, repeatY = 1, isSRGB = true) {
+function finalizeCanvasTex(canvas, repeatX = 1, repeatY = 1, isSRGB = true, clamp = false) {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = isSRGB ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
+  tex.wrapS = clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+  tex.wrapT = clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
   tex.anisotropy = 8;
   return tex;
@@ -49,10 +49,24 @@ function drawGrimeGradient(ctx, w, h, fromY, toY, maxAlpha = 0.25, color = '18,1
   ctx.fillRect(0, Math.min(fromY, toY), w, Math.abs(toY - fromY));
 }
 
+function drawStar(ctx, cx, cy, spikes, outerR, innerR) {
+  let rot = -Math.PI / 2;
+  const step = Math.PI / spikes;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - outerR);
+  for (let i = 0; i < spikes; i++) {
+    ctx.lineTo(cx + Math.cos(rot) * outerR, cy + Math.sin(rot) * outerR);
+    rot += step;
+    ctx.lineTo(cx + Math.cos(rot) * innerR, cy + Math.sin(rot) * innerR);
+    rot += step;
+  }
+  ctx.closePath();
+}
+
 /**
- * Builds the studio-art Texture Library combining hand-painted Subway Surfers
- * `.jpg` artwork (trains, ballast track, graffiti brick walls, stylized city facades)
- * with crisp matching PBR detail maps (roofs, ramps, barriers, night emissives, glow sprites).
+ * Builds the studio-art Texture Library directly matching the user's
+ * Nano Banana concept art: warm terracotta/yellow/teal facades, sunny sandy track,
+ * graffiti brick walls, star coins, striped shop awnings, and Pixar-style character faces.
  */
 export function createTextureLibrary(loadingManager = undefined) {
   const loader = new THREE.TextureLoader(loadingManager);
@@ -60,34 +74,28 @@ export function createTextureLibrary(loadingManager = undefined) {
   const rand = mulberry32(42077);
 
   // =========================================================================
-  // 1. STUDIO HAND-PAINTED TRACK LANE & BALLAST SHOULDER
+  // 1. STUDIO HAND-PAINTED TRACK LANE & WARM GOLDEN SAND BALLAST SHOULDER
   // =========================================================================
   lib.trackLane = loadStudioTexture(loader, './textures/track_lane.jpg', {
     repeatX: 1,
     repeatY: 11,
   });
 
-  // Warm stylized gravel shoulder matching track_lane.jpg ballast stones
   {
     const W = 512;
     const H = 512;
     const { canvas, ctx } = makeCanvas(W, H);
-    ctx.fillStyle = '#c49862';
+    ctx.fillStyle = '#cf9e64';
     ctx.fillRect(0, 0, W, H);
-    for (let i = 0; i < 4200; i++) {
+    for (let i = 0; i < 3800; i++) {
       const x = rand() * W;
       const y = rand() * H;
-      const sw = 4 + rand() * 9;
-      const sh = 3 + rand() * 7;
+      const sw = 4 + rand() * 10;
+      const sh = 3 + rand() * 8;
       const shade = rand();
-      ctx.fillStyle =
-        shade < 0.3
-          ? '#a67b4d'
-          : shade < 0.72
-            ? '#d9b17c'
-            : '#ead0a8';
+      ctx.fillStyle = shade < 0.28 ? '#b3814c' : shade < 0.7 ? '#dfba84' : '#f0d7ae';
       ctx.fillRect(x, y, sw, sh);
-      ctx.strokeStyle = 'rgba(72,46,24,0.35)';
+      ctx.strokeStyle = 'rgba(92,58,28,0.28)';
       ctx.lineWidth = 1;
       ctx.strokeRect(x, y, sw, sh);
     }
@@ -111,14 +119,12 @@ export function createTextureLibrary(loadingManager = undefined) {
     loadStudioTexture(loader, './textures/train_front_red.jpg', { clamp: true }),
   ];
 
-  // Window-aligned night emissive map matching train_side_*.jpg window bays
   {
     const W = 512;
     const H = 256;
     const { canvas, ctx } = makeCanvas(W, H);
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, W, H);
-    // Warm cabin window glow aligned to the 3 door pairs & 4 wide passenger windows
     const winBoxes = [
       [18, 44, 24, 84],
       [64, 46, 20, 80], [92, 46, 20, 80],
@@ -139,17 +145,14 @@ export function createTextureLibrary(loadingManager = undefined) {
     lib.trainSideEmissive = finalizeCanvasTex(canvas, 1, 1, true);
   }
 
-  // Headlight + LED sign night emissive map aligned to train_front_*.jpg
   {
     const W = 256;
     const H = 256;
     const { canvas, ctx } = makeCanvas(W, H);
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, W, H);
-    // Top amber LED sign
     ctx.fillStyle = '#ffbe2e';
     ctx.fillRect(72, 16, 112, 26);
-    // Twin glowing headlights
     for (const cx of [54, 202]) {
       const g = ctx.createRadialGradient(cx, 194, 4, cx, 194, 26);
       g.addColorStop(0, '#ffffff');
@@ -164,7 +167,7 @@ export function createTextureLibrary(loadingManager = undefined) {
   }
 
   // =========================================================================
-  // 3. STYLIZED TRAIN ROOF (Bright Ribbed Silver-Blue + Grip Catwalk)
+  // 3. STYLIZED TRAIN ROOF (Bright Silver-Blue + Grip Catwalk)
   // =========================================================================
   {
     const W = 512;
@@ -174,16 +177,15 @@ export function createTextureLibrary(loadingManager = undefined) {
     const ctx = diff.ctx;
     const bctx = bump.ctx;
 
-    ctx.fillStyle = '#d3dfec';
+    ctx.fillStyle = '#d8e3ef';
     ctx.fillRect(0, 0, W, H);
     bctx.fillStyle = '#888888';
     bctx.fillRect(0, 0, W, H);
 
-    // Bold stylized corrugated roof ribs
     for (let x = 28; x < W - 28; x += 26) {
-      ctx.fillStyle = '#e7eff8';
+      ctx.fillStyle = '#eef4fa';
       ctx.fillRect(x, 0, 10, H);
-      ctx.fillStyle = '#9db0c4';
+      ctx.fillStyle = '#a3b5c8';
       ctx.fillRect(x + 10, 0, 7, H);
       bctx.fillStyle = '#d8d8d8';
       bctx.fillRect(x, 0, 10, H);
@@ -191,28 +193,22 @@ export function createTextureLibrary(loadingManager = undefined) {
       bctx.fillRect(x + 10, 0, 7, H);
     }
 
-    // Center non-slip runner grip lane
-    ctx.fillStyle = '#5c6b7c';
+    ctx.fillStyle = '#627386';
     ctx.fillRect(156, 0, 200, H);
     ctx.fillStyle = '#334155';
     ctx.fillRect(150, 0, 6, H);
     ctx.fillRect(356, 0, 6, H);
     for (let y = 16; y < H; y += 24) {
-      ctx.fillStyle = 'rgba(255,255,255,0.12)';
+      ctx.fillStyle = 'rgba(255,255,255,0.14)';
       ctx.fillRect(172, y, 168, 6);
     }
 
-    // Vibrant yellow safety edge stripes
-    ctx.fillStyle = '#facc15';
+    ctx.fillStyle = '#ffd43b';
     ctx.fillRect(14, 0, 16, H);
     ctx.fillRect(W - 30, 0, 16, H);
-    ctx.fillStyle = '#1e293b';
-    ctx.fillRect(30, 0, 4, H);
-    ctx.fillRect(W - 34, 0, 4, H);
 
-    // Crisp horizontal panel seams
     for (let y = 128; y < H; y += 128) {
-      ctx.fillStyle = 'rgba(30,41,59,0.45)';
+      ctx.fillStyle = 'rgba(30,41,59,0.42)';
       ctx.fillRect(0, y, W, 4);
       bctx.fillStyle = '#383838';
       bctx.fillRect(0, y, W, 4);
@@ -223,7 +219,7 @@ export function createTextureLibrary(loadingManager = undefined) {
   }
 
   // =========================================================================
-  // 4. CLIMBABLE YELLOW/ORANGE CHEVRON RAMP (High-Contrast Arcade Style)
+  // 4. CLIMBABLE YELLOW/ORANGE CHEVRON RAMP
   // =========================================================================
   {
     const W = 512;
@@ -233,12 +229,11 @@ export function createTextureLibrary(loadingManager = undefined) {
     const ctx = diff.ctx;
     const bctx = bump.ctx;
 
-    ctx.fillStyle = '#3a4b5e';
+    ctx.fillStyle = '#3e5064';
     ctx.fillRect(0, 0, W, H);
     bctx.fillStyle = '#787878';
     bctx.fillRect(0, 0, W, H);
 
-    // Stylized tread ribs
     for (let y = 12; y < H; y += 24) {
       ctx.fillStyle = 'rgba(255,255,255,0.08)';
       ctx.fillRect(48, y, W - 96, 8);
@@ -246,7 +241,6 @@ export function createTextureLibrary(loadingManager = undefined) {
       bctx.fillRect(48, y, W - 96, 8);
     }
 
-    // Bold orange side rails with dark cartoon outline
     ctx.fillStyle = '#ff7a18';
     ctx.fillRect(0, 0, 46, H);
     ctx.fillRect(W - 46, 0, 46, H);
@@ -254,7 +248,6 @@ export function createTextureLibrary(loadingManager = undefined) {
     ctx.fillRect(46, 0, 7, H);
     ctx.fillRect(W - 53, 0, 7, H);
 
-    // Punchy Subway Surfers yellow upward chevrons
     for (let y = 126; y <= 466; y += 140) {
       ctx.strokeStyle = '#1e293b';
       ctx.lineWidth = 48;
@@ -278,7 +271,7 @@ export function createTextureLibrary(loadingManager = undefined) {
   }
 
   // =========================================================================
-  // 5. CRISP STYLIZED SUBWAY BARRIERS (Red/White & Yellow/Black)
+  // 5. CRISP STYLIZED SUBWAY BARRIERS
   // =========================================================================
   {
     const W = 512;
@@ -296,7 +289,6 @@ export function createTextureLibrary(loadingManager = undefined) {
         ctx.lineTo(x + 128, 0);
         ctx.fill();
       }
-      // Subtle top gloss & bold cartoon steel rim
       const gloss = ctx.createLinearGradient(0, 0, 0, H * 0.4);
       gloss.addColorStop(0, 'rgba(255,255,255,0.28)');
       gloss.addColorStop(1, 'rgba(255,255,255,0)');
@@ -334,30 +326,28 @@ export function createTextureLibrary(loadingManager = undefined) {
   });
 
   // =========================================================================
-  // 7. STUDIO HAND-PAINTED STYLIZED CITY FACADES (Warm + Cool + Emissive)
+  // 7. USER'S NANO BANANA CITY FACADES (Warm Terracotta/Yellow + Teal + Loft!)
   // =========================================================================
-  const facade1 = loadStudioTexture(loader, './textures/city_facade_1.jpg', { repeatX: 1, repeatY: 1 });
-  const facade2 = loadStudioTexture(loader, './textures/city_facade_2.jpg', { repeatX: 1, repeatY: 1 });
+  const facadeWarm = loadStudioTexture(loader, './textures/facade_user_warm.jpg', { repeatX: 1, repeatY: 1 });
+  const facadeTeal = loadStudioTexture(loader, './textures/facade_user_teal.jpg', { repeatX: 1, repeatY: 1 });
+  const facadeGold = loadStudioTexture(loader, './textures/facade_user_gold.jpg', { repeatX: 1, repeatY: 1 });
+  const facadeBlue = loadStudioTexture(loader, './textures/city_facade_2.jpg', { repeatX: 1, repeatY: 1 });
 
-  // Clean stylized warm night window emissive grid matching the 3x4 facade windows
   const makeFacadeEmissive = (seedOffset) => {
     const r = mulberry32(9900 + seedOffset);
     const { canvas, ctx } = makeCanvas(256, 512);
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, 256, 512);
     const cols = 3;
-    const rows = 4;
+    const rows = 5;
     const cw = 256 / cols;
     const ch = 512 / rows;
     for (let row = 0; row < rows; row++) {
       for (let col = 0; col < cols; col++) {
-        if (r() < 0.62) {
-          const warm = r() < 0.78;
-          ctx.fillStyle = warm ? '#ffd875' : '#9ed9ff';
-          ctx.fillRect(col * cw + 14, row * ch + 28, cw - 28, ch - 52);
-          // Window center divider
-          ctx.fillStyle = '#000000';
-          ctx.fillRect(col * cw + cw * 0.5 - 2, row * ch + 28, 4, ch - 52);
+        if (r() < 0.64) {
+          const warm = r() < 0.82;
+          ctx.fillStyle = warm ? '#ffd875' : '#a8deff';
+          ctx.fillRect(col * cw + 18, row * ch + 22, cw - 36, ch - 44);
         }
       }
     }
@@ -365,34 +355,86 @@ export function createTextureLibrary(loadingManager = undefined) {
   };
 
   lib.buildingVariants = [
-    { map: facade1, tint: 0xffffff, emissiveMap: makeFacadeEmissive(1) },
-    { map: facade2, tint: 0xffffff, emissiveMap: makeFacadeEmissive(2) },
-    { map: facade1, tint: 0xffe4c4, emissiveMap: makeFacadeEmissive(3) },
-    { map: facade2, tint: 0xdcf4ff, emissiveMap: makeFacadeEmissive(4) },
+    { map: facadeWarm, tint: 0xffffff, emissiveMap: makeFacadeEmissive(1) },
+    { map: facadeTeal, tint: 0xffffff, emissiveMap: makeFacadeEmissive(2) },
+    { map: facadeGold, tint: 0xfff0d4, emissiveMap: makeFacadeEmissive(3) },
+    { map: facadeBlue, tint: 0xffffff, emissiveMap: makeFacadeEmissive(4) },
   ];
-  lib.building = facade1;
+  lib.building = facadeWarm;
 
   // =========================================================================
-  // 8. CLEAN STYLIZED CONCRETE TUNNEL & SIDEWALK
+  // 8. STRIPED SHOP AWNINGS & STAR-EMBOSSED GOLD COIN TEXTURES
+  // =========================================================================
+  const makeAwning = (c1, c2) => {
+    const { canvas, ctx } = makeCanvas(256, 128);
+    for (let x = 0; x < 256; x += 32) {
+      ctx.fillStyle = (x / 32) % 2 === 0 ? c1 : c2;
+      ctx.fillRect(x, 0, 32, 128);
+    }
+    drawGrimeGradient(ctx, 256, 128, 80, 128, 0.22, '20,16,12');
+    return finalizeCanvasTex(canvas, 2, 1, true);
+  };
+  lib.awningRed = makeAwning('#e53e3e', '#fffdf7');
+  lib.awningYellow = makeAwning('#f5b820', '#fffdf7');
+  lib.awningTeal = makeAwning('#1d9b8c', '#fffdf7');
+
+  // Star-embossed gold coin face (matching photo-2.jpg!)
+  {
+    const S = 256;
+    const { canvas, ctx } = makeCanvas(S, S);
+    const g = ctx.createRadialGradient(S * 0.38, S * 0.34, 14, S / 2, S / 2, S * 0.52);
+    g.addColorStop(0, '#fff4a3');
+    g.addColorStop(0.5, '#ffd428');
+    g.addColorStop(1, '#d98a00');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, S, S);
+
+    // Outer embossed coin ring
+    ctx.strokeStyle = '#b46900';
+    ctx.lineWidth = 14;
+    ctx.beginPath();
+    ctx.arc(S / 2, S / 2, S * 0.42, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#fff5b8';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(S / 2, S / 2, S * 0.37, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Raised 5-point center star
+    drawStar(ctx, S / 2, S / 2 + 4, 5, S * 0.25, S * 0.115);
+    ctx.fillStyle = '#b46900';
+    ctx.fill();
+    drawStar(ctx, S / 2, S / 2, 5, S * 0.25, S * 0.115);
+    ctx.fillStyle = '#fff08a';
+    ctx.fill();
+    ctx.strokeStyle = '#d98a00';
+    ctx.lineWidth = 5;
+    ctx.stroke();
+
+    lib.coinFace = finalizeCanvasTex(canvas, 1, 1, true, true);
+  }
+
+  // =========================================================================
+  // 9. TUNNEL & SIDEWALK TEXTURES
   // =========================================================================
   {
     const W = 512;
     const H = 512;
     const { canvas, ctx } = makeCanvas(W, H);
-    ctx.fillStyle = '#738294';
+    ctx.fillStyle = '#8b95a2';
     ctx.fillRect(0, 0, W, H);
     for (let y = 0; y < H; y += 64) {
-      ctx.fillStyle = 'rgba(20,30,45,0.28)';
+      ctx.fillStyle = 'rgba(20,30,45,0.25)';
       ctx.fillRect(0, y, W, 4);
-      ctx.fillStyle = 'rgba(255,255,255,0.12)';
+      ctx.fillStyle = 'rgba(255,255,255,0.14)';
       ctx.fillRect(0, y + 4, W, 2);
     }
     for (let x = 0; x < W; x += 128) {
-      ctx.fillStyle = 'rgba(20,30,45,0.25)';
+      ctx.fillStyle = 'rgba(20,30,45,0.22)';
       ctx.fillRect(x, 0, 4, H);
     }
-    drawGrimeGradient(ctx, W, H, 160, 0, 0.25, '20,28,38');
-    // Bold yellow-black tunnel safety stripe
     ctx.fillStyle = '#ffd43b';
     ctx.fillRect(0, 412, W, 28);
     ctx.fillStyle = '#1e293b';
@@ -411,23 +453,161 @@ export function createTextureLibrary(loadingManager = undefined) {
     const W = 512;
     const H = 512;
     const { canvas, ctx } = makeCanvas(W, H);
-    ctx.fillStyle = '#8b95a3';
+    ctx.fillStyle = '#c5bcae';
     ctx.fillRect(0, 0, W, H);
     for (let y = 0; y < H; y += 128) {
-      ctx.fillStyle = 'rgba(30,41,59,0.26)';
+      ctx.fillStyle = 'rgba(60,52,44,0.22)';
       ctx.fillRect(0, y, W, 4);
-      ctx.fillStyle = 'rgba(255,255,255,0.16)';
+      ctx.fillStyle = 'rgba(255,255,255,0.2)';
       ctx.fillRect(0, y + 4, W, 2);
     }
     for (let x = 0; x < W; x += 128) {
-      ctx.fillStyle = 'rgba(30,41,59,0.22)';
+      ctx.fillStyle = 'rgba(60,52,44,0.18)';
       ctx.fillRect(x, 0, 4, H);
     }
     lib.asphalt = finalizeCanvasTex(canvas, 2, 3, true);
   }
 
   // =========================================================================
-  // 9. UTILITY SOFT RADIAL GLOW & CONTACT SHADOW TEXTURES
+  // 10. PIXAR-STYLE CHARACTER FACE TEXTURES (Matching photo-3.jpg & photo-4.jpg!)
+  // =========================================================================
+  lib.createRunnerFaceTexture = (skinHex = '#f6c39d') => {
+    const W = 512;
+    const H = 512;
+    const { canvas, ctx } = makeCanvas(W, H);
+    ctx.fillStyle = skinHex;
+    ctx.fillRect(0, 0, W, H);
+
+    // Warm rosy Pixar cheeks
+    for (const cx of [174, 338]) {
+      const g = ctx.createRadialGradient(cx, 286, 4, cx, 286, 42);
+      g.addColorStop(0, 'rgba(240,120,95,0.36)');
+      g.addColorStop(1, 'rgba(240,120,95,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(cx, 286, 42, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Subtle cute freckles across nose bridge (photo-3.jpg!)
+    ctx.fillStyle = 'rgba(166,95,58,0.45)';
+    for (const [fx, fy] of [[186, 280], [198, 286], [210, 278], [302, 278], [314, 286], [326, 280]]) {
+      ctx.beginPath();
+      ctx.arc(fx, fy, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Expressive big brown Pixar eyes with glossy catchlights
+    for (const ex of [200, 312]) {
+      // Eye white
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.ellipse(ex, 240, 32, 36, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#3b2416';
+      ctx.lineWidth = 4;
+      ctx.stroke();
+
+      // Rich warm brown iris
+      const ig = ctx.createRadialGradient(ex, 244, 4, ex, 244, 22);
+      ig.addColorStop(0, '#8c4c20');
+      ig.addColorStop(0.65, '#4b250e');
+      ig.addColorStop(1, '#261105');
+      ctx.fillStyle = ig;
+      ctx.beginPath();
+      ctx.arc(ex, 244, 22, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Pupil
+      ctx.fillStyle = '#0f0905';
+      ctx.beginPath();
+      ctx.arc(ex, 244, 11, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Specular Pixar eye catchlights
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(ex - 7, 232, 7.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(ex + 7, 252, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Bold expressive dark-brown eyebrow
+      ctx.fillStyle = '#3b2112';
+      ctx.beginPath();
+      ctx.roundRect(ex - 34, 186, 68, 15, 7);
+      ctx.fill();
+    }
+
+    // Confident warm smile
+    ctx.strokeStyle = '#7c4028';
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(256, 304, 42, 0.22 * Math.PI, 0.78 * Math.PI);
+    ctx.stroke();
+
+    return finalizeCanvasTex(canvas, 1, 1, true, true);
+  };
+
+  // Inspector Guard expressive face (angry eyebrows + rosy cheeks — photo-4.jpg!)
+  {
+    const W = 512;
+    const H = 512;
+    const { canvas, ctx } = makeCanvas(W, H);
+    ctx.fillStyle = '#f2be92';
+    ctx.fillRect(0, 0, W, H);
+
+    // Rosy cheeks
+    for (const cx of [174, 338]) {
+      const g = ctx.createRadialGradient(cx, 280, 6, cx, 280, 48);
+      g.addColorStop(0, 'rgba(224,90,72,0.42)');
+      g.addColorStop(1, 'rgba(224,90,72,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(cx, 280, 48, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Eyes + furrowed angry eyebrows
+    for (const [ex, dir] of [[204, -1], [308, 1]]) {
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.ellipse(ex, 238, 28, 30, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#2d1a0d';
+      ctx.beginPath();
+      ctx.arc(ex, 240, 14, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(ex - 5, 232, 5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.save();
+      ctx.translate(ex, 196);
+      ctx.rotate(-dir * 0.26);
+      ctx.fillStyle = '#331c0f';
+      ctx.beginPath();
+      ctx.roundRect(-34, -10, 68, 20, 8);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Open shouting mouth below mustache
+    ctx.fillStyle = '#5c1414';
+    ctx.beginPath();
+    ctx.ellipse(256, 336, 42, 22, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(224, 318, 64, 12);
+
+    lib.guardFace = finalizeCanvasTex(canvas, 1, 1, true, true);
+  }
+
+  // =========================================================================
+  // 11. UTILITY SOFT RADIAL GLOW & CONTACT SHADOW TEXTURES
   // =========================================================================
   {
     const { canvas, ctx } = makeCanvas(128, 128);

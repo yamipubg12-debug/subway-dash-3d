@@ -58,34 +58,31 @@ const SKY_FRAG = /* glsl */ `
     vec3 dir = normalize(vDir);
     float h = clamp(dir.y, -0.2, 1.0);
 
-    // Vibrant sunlit Subway Surfers sky gradient
-    vec3 sky = mix(uHorizonColor, uMidColor, smoothstep(-0.04, 0.24, h));
-    sky = mix(sky, uTopColor, smoothstep(0.16, 0.78, h));
+    // Bright azure sunlit sky matching photo-2.jpg
+    vec3 sky = mix(uHorizonColor, uMidColor, smoothstep(-0.04, 0.26, h));
+    sky = mix(sky, uTopColor, smoothstep(0.18, 0.76, h));
 
-    // Bright atmospheric horizon haze
-    float horizonBand = exp(-abs(dir.y) * 8.5);
-    sky = mix(sky, uHorizonColor * 1.1, horizonBand * 0.48);
+    float horizonBand = exp(-abs(dir.y) * 8.0);
+    sky = mix(sky, uHorizonColor * 1.08, horizonBand * 0.45);
 
-    // Warm sun disk + Mie glow
     vec3 sDir = normalize(uSunDir);
     float sunDot = max(dot(dir, sDir), 0.0);
-    float mieWide = pow(sunDot, 5.0) * 0.36;
-    float mieTight = pow(sunDot, 38.0) * 0.62;
-    float sunDisk = smoothstep(0.9962, 0.9988, sunDot) * 2.2;
+    float mieWide = pow(sunDot, 5.0) * 0.34;
+    float mieTight = pow(sunDot, 36.0) * 0.56;
+    float sunDisk = smoothstep(0.996, 0.9988, sunDot) * 2.1;
     sky += uSunColor * (mieWide + mieTight + sunDisk) * uSunVisibility;
 
-    // Fluffy stylized cartoon-arcade clouds
-    if (dir.y > 0.01) {
-      vec2 cloudUV = dir.xz / (dir.y + 0.26) * 1.2 + vec2(uTime * 0.011, uTime * 0.005);
+    // Soft stylized cartoon clouds in sky backdrop
+    if (dir.y > 0.02) {
+      vec2 cloudUV = dir.xz / (dir.y + 0.28) * 1.15 + vec2(uTime * 0.009, uTime * 0.004);
       float n = fbm(cloudUV);
-      float cloudMask = smoothstep(0.46, 0.72, n) * smoothstep(0.01, 0.16, dir.y) * (1.0 - smoothstep(0.66, 0.98, dir.y) * 0.35);
-      vec3 cloudLit = mix(vec3(1.0, 0.99, 0.97), uSunColor * 1.15, 0.32 + pow(sunDot, 3.0) * 0.45);
+      float cloudMask = smoothstep(0.49, 0.72, n) * smoothstep(0.02, 0.16, dir.y) * (1.0 - smoothstep(0.66, 0.98, dir.y) * 0.35);
+      vec3 cloudLit = mix(vec3(1.0, 0.995, 0.98), uSunColor * 1.12, 0.25 + pow(sunDot, 3.0) * 0.4);
       vec3 cloudNight = vec3(0.12, 0.18, 0.32);
       vec3 cloudCol = mix(cloudLit, cloudNight, uNightFactor * 0.88);
-      sky = mix(sky, cloudCol, cloudMask * mix(0.76, 0.3, uNightFactor));
+      sky = mix(sky, cloudCol, cloudMask * mix(0.84, 0.28, uNightFactor));
     }
 
-    // Crisp twinkling stars at night
     if (uNightFactor > 0.3 && dir.y > 0.08) {
       vec2 starGrid = floor((dir.xz / (dir.y + 0.35)) * 95.0);
       float starRand = hash21(starGrid);
@@ -115,44 +112,40 @@ export class World {
     this._disposableGeos = [];
     this._disposableMats = [];
 
-    // Scene
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(DAY_CYCLE.phases[0].skyTop);
-    this.scene.fog = new THREE.FogExp2(DAY_CYCLE.phases[0].skyFog, 0.0052);
+    this.scene.fog = new THREE.FogExp2(DAY_CYCLE.phases[0].skyFog, 0.0046);
 
-    // Camera
     const aspect = container.clientWidth / Math.max(1, container.clientHeight);
     this.camera = new THREE.PerspectiveCamera(62, aspect, 0.2, 260);
     this.camera.position.set(0, 6.0, 10.2);
     this.camera.lookAt(0, 2.2, -14);
     this.baseFov = 62;
 
-    // Renderer
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(container.clientWidth, container.clientHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 1.15;
     container.appendChild(this.renderer.domElement);
 
-    // Soft Studio Environment Reflections via PMREMGenerator + RoomEnvironment
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     pmrem.compileEquirectangularShader();
     const roomEnv = new RoomEnvironment();
     this._envRT = pmrem.fromScene(roomEnv, 0.04);
     this.scene.environment = this._envRT.texture;
-    this.scene.environmentIntensity = 0.78;
+    this.scene.environmentIntensity = 0.72;
     roomEnv.dispose();
     pmrem.dispose();
 
-    // Bright Vibrant Subway Surfers Lighting Rig
-    this.hemiLight = new THREE.HemisphereLight(0xbbe4ff, 0x8f7455, 1.05);
+    // Bright sunny Pixar-arcade lighting matching photo-2.jpg
+    this.hemiLight = new THREE.HemisphereLight(0xbbe6ff, 0x9e7d57, 1.15);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff7e2, 1.75);
-    this.sunLight.position.set(22, 38, 16);
+    this.sunLight = new THREE.DirectionalLight(0xfff8e4, 1.85);
+    this.sunLight.position.set(22, 40, 18);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(2048, 2048);
     this.sunLight.shadow.camera.near = 4;
@@ -167,15 +160,13 @@ export class World {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    // Crisp Rim / Fill Light for energetic character silhouette separation
-    this.rimLight = new THREE.DirectionalLight(0x8ed2ff, 0.4);
+    this.rimLight = new THREE.DirectionalLight(0x9cd8ff, 0.45);
     this.rimLight.position.set(-18, 16, -24);
     this.scene.add(this.rimLight);
 
-    // Atmospheric Sky Dome + Celestial Objects
+    this.cloudMat = null;
     this._buildSkyObjects();
 
-    // Infinite Scrolling Curved-World Track & Stylized Urban Cityscape
     this.segments = [];
     this.lampMaterials = [];
     this.lampHaloMaterials = [];
@@ -183,7 +174,6 @@ export class World {
     this.beaconMaterials = [];
     this._buildTrackSegments();
 
-    // Scratch colors for smooth lerping
     this._c1 = new THREE.Color();
     this._c2 = new THREE.Color();
     this._sunDir = new THREE.Vector3(0.28, 0.45, -0.84).normalize();
@@ -213,11 +203,11 @@ export class World {
         vertexShader: SKY_VERT,
         fragmentShader: SKY_FRAG,
         uniforms: {
-          uTopColor: { value: new THREE.Color(0x1f87eb) },
-          uMidColor: { value: new THREE.Color(0x6ec5ff) },
-          uHorizonColor: { value: new THREE.Color(0xd5eeff) },
+          uTopColor: { value: new THREE.Color(0x1e8eed) },
+          uMidColor: { value: new THREE.Color(0x69c7ff) },
+          uHorizonColor: { value: new THREE.Color(0xd2efff) },
           uSunDir: { value: new THREE.Vector3(0.26, 0.36, -0.9).normalize() },
-          uSunColor: { value: new THREE.Color(0xfff4cc) },
+          uSunColor: { value: new THREE.Color(0xfff5d1) },
           uSunVisibility: { value: 1.0 },
           uNightFactor: { value: 0.0 },
           uTime: { value: 0.0 },
@@ -232,15 +222,52 @@ export class World {
     this.skyDome.renderOrder = -2;
     this.skyGroup.add(this.skyDome);
 
-    // Glowing Moon + Halo at Night (un-curved sky layer)
+    // Big Fluffy Pixar-Style 3D Cartoon Clouds floating in the sky (photo-2.jpg!)
+    this.cloudMat = this._trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        emissive: 0xdff2ff,
+        emissiveIntensity: 0.32,
+        roughness: 0.92,
+        metalness: 0.0,
+        fog: false,
+      }),
+      false
+    );
+    const puffGeo = this._trackGeo(new THREE.SphereGeometry(1, 14, 10));
+    const cloudCoords = [
+      [-34, 42, -110, 4.6],
+      [28, 38, -125, 5.2],
+      [-8, 32, -155, 3.8],
+      [48, 46, -145, 4.4],
+      [-52, 48, -138, 4.2],
+      [8, 48, -118, 3.6],
+    ];
+    this.clouds = [];
+    for (const [cx, cy, cz, sc] of cloudCoords) {
+      const cg = new THREE.Group();
+      const puffs = [
+        [0, 0, 0, 1.35, 0.9, 0.95],
+        [-1.25, -0.22, 0.1, 0.95, 0.68, 0.85],
+        [1.3, -0.25, -0.1, 1.0, 0.7, 0.85],
+        [0.45, 0.45, 0, 0.85, 0.72, 0.8],
+        [-0.55, 0.32, 0.15, 0.78, 0.65, 0.78],
+      ];
+      for (const [px, py, pz, sx, sy, sz] of puffs) {
+        const m = new THREE.Mesh(puffGeo, this.cloudMat);
+        m.position.set(px * sc, py * sc, pz * sc);
+        m.scale.set(sx * sc, sy * sc, sz * sc);
+        cg.add(m);
+      }
+      cg.position.set(cx, cy, cz);
+      this.skyGroup.add(cg);
+      this.clouds.push({ group: cg, baseX: cx, phase: Math.random() * 6.28 });
+    }
+
+    // Moon & Stars at Night
     const moonGeo = this._trackGeo(new THREE.SphereGeometry(5.2, 20, 16));
     this.moonMat = this._trackMat(
-      new THREE.MeshBasicMaterial({
-        color: 0xeaf2ff,
-        fog: false,
-        transparent: true,
-        opacity: 0,
-      }),
+      new THREE.MeshBasicMaterial({ color: 0xeaf2ff, fog: false, transparent: true, opacity: 0 }),
       false
     );
     this.moonMesh = new THREE.Mesh(moonGeo, this.moonMat);
@@ -279,14 +306,7 @@ export class World {
     const starGeo = this._trackGeo(new THREE.BufferGeometry());
     starGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     this.starMat = this._trackMat(
-      new THREE.PointsMaterial({
-        color: 0xeef5ff,
-        size: 1.35,
-        transparent: true,
-        opacity: 0,
-        fog: false,
-        depthWrite: false,
-      }),
+      new THREE.PointsMaterial({ color: 0xeef5ff, size: 1.35, transparent: true, opacity: 0, fog: false, depthWrite: false }),
       false
     );
     this.stars = new THREE.Points(starGeo, this.starMat);
@@ -296,168 +316,54 @@ export class World {
   _buildTrackSegments() {
     // --- Shared Studio-Art Curved-World Materials ---
     const trackLaneMat = this._trackMat(
-      new THREE.MeshStandardMaterial({
-        map: this.textures.trackLane,
-        roughness: 0.78,
-        metalness: 0.08,
-      })
+      new THREE.MeshStandardMaterial({ map: this.textures.trackLane, roughness: 0.78, metalness: 0.08 })
     );
-
     const ballastShoulderMat = this._trackMat(
-      new THREE.MeshStandardMaterial({
-        map: this.textures.ballastShoulder,
-        roughness: 0.88,
-        metalness: 0.04,
-      })
+      new THREE.MeshStandardMaterial({ map: this.textures.ballastShoulder, roughness: 0.88, metalness: 0.04 })
     );
-
     const railHeadMat = this._trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xeaf2fa,
-        roughness: 0.18,
-        metalness: 0.9,
-      })
+      new THREE.MeshStandardMaterial({ color: 0xeef5fc, roughness: 0.18, metalness: 0.9 })
     );
     const railBaseMat = this._trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x5c4b3f,
-        roughness: 0.68,
-        metalness: 0.45,
-      })
+      new THREE.MeshStandardMaterial({ color: 0x614f41, roughness: 0.68, metalness: 0.45 })
     );
-
     const sideGroundMat = this._trackMat(
-      new THREE.MeshStandardMaterial({
-        map: this.textures.asphalt,
-        roughness: 0.88,
-        metalness: 0.04,
-      })
+      new THREE.MeshStandardMaterial({ map: this.textures.asphalt, roughness: 0.85, metalness: 0.04 })
     );
-
     const curbMat = this._trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xb8c2ce,
-        roughness: 0.76,
-        metalness: 0.05,
-      })
+      new THREE.MeshStandardMaterial({ color: 0xd1c7b8, roughness: 0.76, metalness: 0.04 })
     );
-    const curbSafetyMat = this._trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xffc824,
-        roughness: 0.52,
-        metalness: 0.05,
-      })
-    );
-
     const wallMat = this._trackMat(
-      new THREE.MeshStandardMaterial({
-        map: this.textures.wall,
-        roughness: 0.8,
-        metalness: 0.04,
-      })
+      new THREE.MeshStandardMaterial({ map: this.textures.wall, roughness: 0.78, metalness: 0.04 })
     );
     const concreteCapMat = this._trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xc5cdd6,
-        roughness: 0.78,
-        metalness: 0.05,
-      })
+      new THREE.MeshStandardMaterial({ color: 0xd9cfc0, roughness: 0.76, metalness: 0.04 })
     );
 
-    const steelDarkMat = this._trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x334155,
-        roughness: 0.42,
-        metalness: 0.74,
-      })
-    );
-    const steelGalvMat = this._trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x738496,
-        roughness: 0.36,
-        metalness: 0.78,
-      })
-    );
-    const wireMat = this._trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x222c38,
-        roughness: 0.35,
-        metalness: 0.75,
-      })
-    );
-    const insulatorMat = this._trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x8e523a,
-        roughness: 0.3,
-        metalness: 0.15,
-      })
-    );
-
-    const tunnelMat = this._trackMat(
-      new THREE.MeshStandardMaterial({
-        map: this.textures.tunnel,
-        roughness: 0.82,
-        metalness: 0.06,
-      })
-    );
-    const bridgeGirderMat = this._trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x33475b,
-        roughness: 0.46,
-        metalness: 0.68,
-      })
-    );
-    const hazardStripeMat = this._trackMat(
-      new THREE.MeshStandardMaterial({
-        map: this.textures.barrierYellow,
-        roughness: 0.5,
-        metalness: 0.12,
-      })
-    );
+    const steelDarkMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0x2a3441, roughness: 0.46, metalness: 0.68 }));
+    const steelGalvMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0x768696, roughness: 0.36, metalness: 0.72 }));
+    const tunnelMat = this._trackMat(new THREE.MeshStandardMaterial({ map: this.textures.tunnel, roughness: 0.82, metalness: 0.06 }));
+    const hazardStripeMat = this._trackMat(new THREE.MeshStandardMaterial({ map: this.textures.barrierYellow, roughness: 0.5, metalness: 0.12 }));
 
     const lampMat = this._trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xfff8dc,
-        emissive: 0xffc65c,
-        emissiveIntensity: 0.35,
-        roughness: 0.22,
-      })
+      new THREE.MeshStandardMaterial({ color: 0xfff8dc, emissive: 0xffc65c, emissiveIntensity: 0.35, roughness: 0.22 })
     );
     this.lampMaterials.push(lampMat);
 
     const tunnelStripMat = this._trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xf4f9ff,
-        emissive: 0xdbeeff,
-        emissiveIntensity: 1.45,
-        roughness: 0.2,
-      })
+      new THREE.MeshStandardMaterial({ color: 0xf4f9ff, emissive: 0xdbeeff, emissiveIntensity: 1.45, roughness: 0.2 })
     );
-
-    // Curved camera-facing lamp glow disc (curves perfectly with the streetlamps!)
     const lampHaloMat = this._trackMat(
       new THREE.MeshBasicMaterial({
         map: this.textures.glowSprite,
         color: 0xffd275,
         transparent: true,
-        opacity: 0.14,
+        opacity: 0.12,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       })
     );
     this.lampHaloMaterials.push(lampHaloMat);
-
-    const lampConeMat = this._trackMat(
-      new THREE.MeshBasicMaterial({
-        color: 0xffd27d,
-        transparent: true,
-        opacity: 0.03,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      })
-    );
-    this.lampHaloMaterials.push(lampConeMat);
 
     const tunnelGlowMat = this._trackMat(
       new THREE.MeshBasicMaterial({
@@ -471,33 +377,36 @@ export class World {
     );
 
     const signalGreenMat = this._trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x22c55e, emissive: 0x16a34a, emissiveIntensity: 1.6, roughness: 0.2 })
+      new THREE.MeshStandardMaterial({ color: 0x22e564, emissive: 0x16c754, emissiveIntensity: 1.8, roughness: 0.2 })
     );
     const signalRedMat = this._trackMat(
       new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xdc2626, emissiveIntensity: 1.4, roughness: 0.2 })
     );
-    const beaconMat = this._trackMat(
-      new THREE.MeshBasicMaterial({ color: 0xff2d20 })
-    );
+    const beaconMat = this._trackMat(new THREE.MeshBasicMaterial({ color: 0xff2d20 }));
     this.beaconMaterials.push(beaconMat);
 
-    // Vibrant Subway Surfers stylized foliage palette
-    const barkMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0x6e472b, roughness: 0.9 }));
-    const foliageMats = [
-      this._trackMat(new THREE.MeshStandardMaterial({ color: 0x3ea840, roughness: 0.78 })),
-      this._trackMat(new THREE.MeshStandardMaterial({ color: 0x52bd48, roughness: 0.76 })),
-      this._trackMat(new THREE.MeshStandardMaterial({ color: 0x6ac940, roughness: 0.78 })),
-      this._trackMat(new THREE.MeshStandardMaterial({ color: 0x2f8f3a, roughness: 0.8 })),
-    ];
+    // Orange & White Traffic Cone Materials (straight from photo-2.jpg!)
+    const coneOrangeMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0xff6a1a, roughness: 0.45 }));
+    const coneWhiteMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4 }));
 
-    // Studio Hand-Painted Stylized Building Materials
+    // Vibrant Pixar Cartoon Foliage & Ivy Vines (photo-2.jpg!)
+    const barkMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0x7c4f2b, roughness: 0.88 }));
+    const foliageMats = [
+      this._trackMat(new THREE.MeshStandardMaterial({ color: 0x4db83a, roughness: 0.72 })),
+      this._trackMat(new THREE.MeshStandardMaterial({ color: 0x64c93e, roughness: 0.7 })),
+      this._trackMat(new THREE.MeshStandardMaterial({ color: 0x7ed446, roughness: 0.72 })),
+      this._trackMat(new THREE.MeshStandardMaterial({ color: 0x3b9d34, roughness: 0.76 })),
+    ];
+    const ivyMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0x48b03a, roughness: 0.74 }));
+
+    // User's Nano Banana Building Facades (photo-1.jpg + teal/gold variants)
     const buildingMaterials = (this.textures.buildingVariants || []).map((v) => {
       const mat = this._trackMat(
         new THREE.MeshStandardMaterial({
           map: v.map,
           color: v.tint ?? 0xffffff,
           roughness: 0.72,
-          metalness: 0.08,
+          metalness: 0.06,
           emissive: new THREE.Color(0xfff1cc),
           emissiveMap: v.emissiveMap,
           emissiveIntensity: 0.04,
@@ -506,66 +415,64 @@ export class World {
       this.windowMaterials.push(mat);
       return mat;
     });
-    const roofParapetMat = this._trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xd4cab8, roughness: 0.78, metalness: 0.06 })
-    );
-    const hvacMat = this._trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.52, metalness: 0.35 })
-    );
 
-    // --- Shared Subdivided Geometries (Z-subdivided so Curved-World shader bends like silk!) ---
+    const roofParapetMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0xdfd3be, roughness: 0.78 }));
+    const hvacMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0xd6dce2, roughness: 0.5, metalness: 0.25 }));
+    const woodTowerMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0x9b6b3e, roughness: 0.84 }));
+    const woodRoofMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0x6e4a2d, roughness: 0.82 }));
+    const dishMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0xe6edf4, roughness: 0.38, metalness: 0.3 }));
+    const awningMats = [
+      this._trackMat(new THREE.MeshStandardMaterial({ map: this.textures.awningRed, roughness: 0.7 })),
+      this._trackMat(new THREE.MeshStandardMaterial({ map: this.textures.awningYellow, roughness: 0.7 })),
+      this._trackMat(new THREE.MeshStandardMaterial({ map: this.textures.awningTeal, roughness: 0.7 })),
+    ];
+    const laundryMats = [
+      this._trackMat(new THREE.MeshStandardMaterial({ color: 0xff5a4f, roughness: 0.8, side: THREE.DoubleSide })),
+      this._trackMat(new THREE.MeshStandardMaterial({ color: 0xffd43b, roughness: 0.8, side: THREE.DoubleSide })),
+      this._trackMat(new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.8, side: THREE.DoubleSide })),
+      this._trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8, side: THREE.DoubleSide })),
+    ];
+
+    // --- Shared Subdivided Geometries (smooth Curved-World bending!) ---
     const Z_SEGS = 18;
     const laneGroundGeo = this._trackGeo(new THREE.PlaneGeometry(3.2, SEGMENT_LENGTH, 1, Z_SEGS));
     const shoulderGeo = this._trackGeo(new THREE.PlaneGeometry(1.9, SEGMENT_LENGTH, 1, Z_SEGS));
     const sidewalkGeo = this._trackGeo(new THREE.BoxGeometry(28, 0.5, SEGMENT_LENGTH, 1, 1, Z_SEGS));
-    const curbGeo = this._trackGeo(new THREE.BoxGeometry(0.95, 0.56, SEGMENT_LENGTH, 1, 1, Z_SEGS));
-    const curbStripGeo = this._trackGeo(new THREE.BoxGeometry(0.18, 0.04, SEGMENT_LENGTH, 1, 1, Z_SEGS));
-    const wallGeo = this._trackGeo(new THREE.BoxGeometry(0.65, 3.6, SEGMENT_LENGTH, 1, 1, Z_SEGS));
-    const wallCapGeo = this._trackGeo(new THREE.BoxGeometry(0.84, 0.24, SEGMENT_LENGTH, 1, 1, Z_SEGS));
-    const pilasterGeo = this._trackGeo(new THREE.BoxGeometry(0.92, 3.7, 0.85));
+    const curbGeo = this._trackGeo(new THREE.BoxGeometry(1.15, 0.42, SEGMENT_LENGTH, 1, 1, Z_SEGS));
+    const wallGeo = this._trackGeo(new THREE.BoxGeometry(0.65, 4.1, SEGMENT_LENGTH, 1, 1, Z_SEGS));
+    const wallCapGeo = this._trackGeo(new THREE.BoxGeometry(0.92, 0.28, SEGMENT_LENGTH, 1, 1, Z_SEGS));
+    const pilasterGeo = this._trackGeo(new THREE.BoxGeometry(0.95, 4.2, 0.88));
 
     const railBaseGeo = this._trackGeo(new THREE.BoxGeometry(0.15, 0.06, SEGMENT_LENGTH, 1, 1, Z_SEGS));
-    const railHeadGeo = this._trackGeo(new THREE.BoxGeometry(0.095, 0.09, SEGMENT_LENGTH, 1, 1, Z_SEGS));
+    const railHeadGeo = this._trackGeo(new THREE.BoxGeometry(0.1, 0.095, SEGMENT_LENGTH, 1, 1, Z_SEGS));
 
-    // Steel truss gantry geometries (raised clear of train-roof camera sightline)
-    const mastFlangeGeo = this._trackGeo(new THREE.BoxGeometry(0.42, 11.0, 0.12));
-    const mastWebGeo = this._trackGeo(new THREE.BoxGeometry(0.16, 11.0, 0.36));
-    const mastFootGeo = this._trackGeo(new THREE.BoxGeometry(0.75, 0.45, 0.75));
-    const trussChordGeo = this._trackGeo(new THREE.BoxGeometry(15.1, 0.18, 0.26));
-    const trussStrutGeo = this._trackGeo(new THREE.BoxGeometry(0.11, 1.05, 0.11));
-    const kneeBraceGeo = this._trackGeo(new THREE.BoxGeometry(0.16, 2.3, 0.16));
-    const insulatorGeo = this._trackGeo(new THREE.CylinderGeometry(0.08, 0.12, 0.48, 8));
-    const wireGeo = this._trackGeo(new THREE.CylinderGeometry(0.024, 0.024, SEGMENT_LENGTH, 5, Z_SEGS));
-    wireGeo.rotateX(Math.PI / 2);
-    const dropperGeo = this._trackGeo(new THREE.CylinderGeometry(0.015, 0.015, 0.72, 4));
+    // Traffic Cone & Ivy Geometries
+    const coneBaseGeo = this._trackGeo(new THREE.BoxGeometry(0.5, 0.07, 0.5));
+    const coneBodyGeo = this._trackGeo(new THREE.ConeGeometry(0.2, 0.62, 10));
+    const coneRingGeo = this._trackGeo(new THREE.CylinderGeometry(0.105, 0.145, 0.14, 10));
+    const ivyBlobGeo = this._trackGeo(new THREE.DodecahedronGeometry(0.55, 1));
+    const ivyVineGeo = this._trackGeo(new THREE.CapsuleGeometry(0.18, 0.9, 5, 8));
 
-    // Streetlamp geometries
-    const lampArmGeo = this._trackGeo(new THREE.BoxGeometry(1.75, 0.12, 0.12));
-    const lampHousingGeo = this._trackGeo(new THREE.BoxGeometry(0.78, 0.18, 0.38));
-    const lampLensGeo = this._trackGeo(new THREE.BoxGeometry(0.64, 0.07, 0.28));
-    const lampHaloGeo = this._trackGeo(new THREE.PlaneGeometry(3.2, 3.2));
-    const lampConeGeo = this._trackGeo(new THREE.ConeGeometry(2.6, 7.6, 12, 1, true));
+    // Slim Side Streetlamp (keeps open blue sky clean like photo-2.jpg!)
+    const lampPostGeo = this._trackGeo(new THREE.CylinderGeometry(0.08, 0.11, 5.2, 8));
+    const lampArmGeo = this._trackGeo(new THREE.BoxGeometry(1.3, 0.1, 0.1));
+    const lampLensGeo = this._trackGeo(new THREE.SphereGeometry(0.22, 10, 8));
+    const lampHaloGeo = this._trackGeo(new THREE.PlaneGeometry(3.0, 3.0));
 
-    // Signal geometries
-    const sigPoleGeo = this._trackGeo(new THREE.CylinderGeometry(0.11, 0.14, 5.4, 8));
-    const sigBoxGeo = this._trackGeo(new THREE.BoxGeometry(0.54, 1.48, 0.42));
-    const sigHoodGeo = this._trackGeo(new THREE.CylinderGeometry(0.19, 0.19, 0.28, 10, 1, true, 0, Math.PI));
-    sigHoodGeo.rotateZ(Math.PI / 2);
-    sigHoodGeo.rotateY(Math.PI / 2);
+    // Signal & Tree Geometries
+    const sigPoleGeo = this._trackGeo(new THREE.CylinderGeometry(0.1, 0.12, 4.4, 8));
+    const sigBoxGeo = this._trackGeo(new THREE.BoxGeometry(0.5, 1.38, 0.38));
     const sigLensGeo = this._trackGeo(new THREE.SphereGeometry(0.14, 10, 8));
-    const utilBoxGeo = this._trackGeo(new THREE.BoxGeometry(0.85, 1.45, 0.65));
 
-    // Tree geometries
-    const trunkGeo = this._trackGeo(new THREE.CylinderGeometry(0.24, 0.36, 4.4, 7));
-    const canopyLgGeo = this._trackGeo(new THREE.DodecahedronGeometry(2.15, 1));
-    const canopyMdGeo = this._trackGeo(new THREE.DodecahedronGeometry(1.55, 1));
-    const bushGeo = this._trackGeo(new THREE.DodecahedronGeometry(1.05, 1));
+    const trunkGeo = this._trackGeo(new THREE.CylinderGeometry(0.24, 0.36, 4.6, 8));
+    const canopyLgGeo = this._trackGeo(new THREE.SphereGeometry(2.05, 14, 12));
+    const canopyMdGeo = this._trackGeo(new THREE.SphereGeometry(1.5, 12, 10));
+    const bushGeo = this._trackGeo(new THREE.SphereGeometry(1.0, 10, 8));
 
-    // Bridge & Tunnel geometries (subdivided along Z for smooth bending)
+    // Bridge & Tunnel Geometries
     const bridgeDeckGeo = this._trackGeo(new THREE.BoxGeometry(19.5, 1.35, 11.2, 1, 1, 6));
-    const bridgeGirderGeo = this._trackGeo(new THREE.BoxGeometry(18.6, 2.2, 0.42));
     const bridgePillarGeo = this._trackGeo(new THREE.BoxGeometry(1.65, 12.2, 10.6, 1, 1, 5));
-    const bridgeRailGeo = this._trackGeo(new THREE.BoxGeometry(19.5, 1.1, 0.2));
+    const bridgeRailGeo = this._trackGeo(new THREE.BoxGeometry(19.5, 1.1, 0.25));
     const bridgeHazardGeo = this._trackGeo(new THREE.BoxGeometry(15.2, 0.42, 0.12));
 
     const tunnelLen = SEGMENT_LENGTH * 0.78;
@@ -577,17 +484,26 @@ export class World {
     const tunnelLampFixtureGeo = this._trackGeo(new THREE.BoxGeometry(4.8, 0.18, 0.42));
     const tunnelLampGlowGeo = this._trackGeo(new THREE.PlaneGeometry(6.8, 2.8));
 
-    // Rooftop detail & building geometries (subdivided along Z so wide facades curve cleanly!)
-    const hvacUnitGeo = this._trackGeo(new THREE.BoxGeometry(2.4, 1.2, 2.0));
-    const spireGeo = this._trackGeo(new THREE.CylinderGeometry(0.06, 0.14, 4.6, 6));
-    const beaconGeo = this._trackGeo(new THREE.SphereGeometry(0.18, 8, 6));
+    // Building & Iconic photo-2.jpg Rooftop Prop Geometries (Water Tower, Fire Escapes, Awnings, Dish, Clothesline)
     const unitBoxGeo = this._trackGeo(new THREE.BoxGeometry(1, 1, 1, 1, 1, 6));
+    const hvacUnitGeo = this._trackGeo(new THREE.BoxGeometry(2.1, 1.1, 1.8));
+    const towerTankGeo = this._trackGeo(new THREE.CylinderGeometry(1.55, 1.65, 2.8, 12));
+    const towerRoofGeo = this._trackGeo(new THREE.ConeGeometry(1.88, 1.25, 12));
+    const towerLegGeo = this._trackGeo(new THREE.BoxGeometry(0.18, 2.2, 0.18));
+    const dishBowlGeo = this._trackGeo(new THREE.SphereGeometry(0.9, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.45));
+    const awningGeo = this._trackGeo(new THREE.BoxGeometry(1.35, 0.16, 4.6));
+    const firePlatformGeo = this._trackGeo(new THREE.BoxGeometry(1.1, 0.1, 4.2));
+    const fireRailGeo = this._trackGeo(new THREE.BoxGeometry(0.08, 0.72, 4.2));
+    const fireLadderGeo = this._trackGeo(new THREE.BoxGeometry(0.1, 3.8, 0.12));
+    const clotheslineGeo = this._trackGeo(new THREE.CylinderGeometry(0.025, 0.025, 26.5, 5));
+    clotheslineGeo.rotateZ(Math.PI / 2);
+    const clothGeo = this._trackGeo(new THREE.PlaneGeometry(0.95, 1.35));
 
     for (let i = 0; i < SEGMENT_COUNT; i++) {
       const seg = new THREE.Group();
       seg.position.z = 18 - i * SEGMENT_LENGTH;
 
-      // 1. Studio Hand-Painted 3-Lane Track Bed + Outer Warm Gravel Shoulders
+      // 1. Hand-Painted 3-Lane Track Bed + Warm Sunlit Sand/Gravel Shoulders
       for (const lx of LANES) {
         const laneBed = new THREE.Mesh(laneGroundGeo, trackLaneMat);
         laneBed.rotation.x = -Math.PI / 2;
@@ -603,7 +519,7 @@ export class World {
         seg.add(shoulder);
       }
 
-      // 2. Sidewalks, Platform Curbs & Studio Graffiti Brick Retaining Walls
+      // 2. Concrete Curbs, Terracotta Graffiti Brick Retaining Walls & Cascading Green Ivy!
       for (const side of [-1, 1]) {
         const sidewalk = new THREE.Mesh(sidewalkGeo, sideGroundMat);
         sidewalk.position.set(side * 20.6, -0.1, 0);
@@ -611,35 +527,64 @@ export class World {
         seg.add(sidewalk);
 
         const curb = new THREE.Mesh(curbGeo, curbMat);
-        curb.position.set(side * 6.95, 0.24, 0);
+        curb.position.set(side * 6.85, 0.21, 0);
         curb.receiveShadow = true;
         seg.add(curb);
 
-        const safetyStrip = new THREE.Mesh(curbStripGeo, curbSafetyMat);
-        safetyStrip.position.set(side * 6.58, 0.53, 0);
-        seg.add(safetyStrip);
-
         const wall = new THREE.Mesh(wallGeo, wallMat);
-        wall.position.set(side * 7.68, 1.8, 0);
+        wall.position.set(side * 7.68, 2.05, 0);
         wall.receiveShadow = true;
         wall.castShadow = true;
         seg.add(wall);
 
         const wallCap = new THREE.Mesh(wallCapGeo, concreteCapMat);
-        wallCap.position.set(side * 7.68, 3.68, 0);
+        wallCap.position.set(side * 7.68, 4.18, 0);
         wallCap.receiveShadow = true;
         seg.add(wallCap);
 
         for (const pz of [-12, 0, 12]) {
           const pilaster = new THREE.Mesh(pilasterGeo, concreteCapMat);
-          pilaster.position.set(side * 7.62, 1.85, pz);
+          pilaster.position.set(side * 7.62, 2.1, pz);
           pilaster.castShadow = true;
           pilaster.receiveShadow = true;
           seg.add(pilaster);
         }
+
+        // Cascading green ivy vines hanging over top of the brick walls (photo-2.jpg!)
+        if (i !== 7) {
+          for (const iz of [-7, 8]) {
+            const ivyTop = new THREE.Mesh(ivyBlobGeo, ivyMat);
+            ivyTop.position.set(side * 7.45, 4.35, iz);
+            ivyTop.scale.set(0.95, 0.72, 1.35);
+            const vine1 = new THREE.Mesh(ivyVineGeo, ivyMat);
+            vine1.position.set(side * 7.26, 3.65, iz - 0.35);
+            vine1.rotation.z = side * 0.12;
+            const vine2 = new THREE.Mesh(ivyVineGeo, ivyMat);
+            vine2.position.set(side * 7.26, 3.4, iz + 0.3);
+            vine2.scale.set(0.85, 1.2, 0.85);
+            seg.add(ivyTop, vine1, vine2);
+          }
+
+          // Bright orange-and-white safety traffic cones along track curb (photo-2.jpg!)
+          if ((i + (side > 0 ? 1 : 0)) % 2 === 0) {
+            for (const cz of [-6, 10]) {
+              const coneGroup = new THREE.Group();
+              coneGroup.position.set(side * 6.62, 0.42, cz);
+              const base = new THREE.Mesh(coneBaseGeo, coneOrangeMat);
+              base.position.y = 0.035;
+              const body = new THREE.Mesh(coneBodyGeo, coneOrangeMat);
+              body.position.y = 0.36;
+              body.castShadow = true;
+              const stripe = new THREE.Mesh(coneRingGeo, coneWhiteMat);
+              stripe.position.y = 0.4;
+              coneGroup.add(base, body, stripe);
+              seg.add(coneGroup);
+            }
+          }
+        }
       }
 
-      // 3. Gleaming 3D Steel Rails aligned right over the studio track rails (±0.82m)
+      // 3. Gleaming 3D Steel Rails
       for (const lx of LANES) {
         for (const rOff of [-0.82, 0.82]) {
           const rBase = new THREE.Mesh(railBaseGeo, railBaseMat);
@@ -652,139 +597,59 @@ export class World {
         }
       }
 
-      // 4. Steel Truss Overhead Catenary Gantry + Outer Feeder Cables + Streetlamps
-      const archZ = 0;
-      for (const side of [-1, 1]) {
-        const mx = side * 7.25;
-        const fFront = new THREE.Mesh(mastFlangeGeo, steelDarkMat);
-        fFront.position.set(mx, 5.5, archZ + 0.18);
-        fFront.castShadow = true;
-        const fBack = new THREE.Mesh(mastFlangeGeo, steelDarkMat);
-        fBack.position.set(mx, 5.5, archZ - 0.18);
-        const web = new THREE.Mesh(mastWebGeo, steelGalvMat);
-        web.position.set(mx, 5.5, archZ);
-        const foot = new THREE.Mesh(mastFootGeo, concreteCapMat);
-        foot.position.set(mx, 0.25, archZ);
-        seg.add(fFront, fBack, web, foot);
-
-        const brace = new THREE.Mesh(kneeBraceGeo, steelGalvMat);
-        brace.position.set(side * 6.45, 9.35, archZ);
-        brace.rotation.z = side * 0.72;
-        seg.add(brace);
-
-        const arm = new THREE.Mesh(lampArmGeo, steelGalvMat);
-        arm.position.set(side * 6.32, 7.65, archZ + 0.45);
-        arm.rotation.z = -side * 0.12;
-        seg.add(arm);
-
-        const housing = new THREE.Mesh(lampHousingGeo, steelDarkMat);
-        housing.position.set(side * 5.55, 7.75, archZ + 0.45);
-        seg.add(housing);
-
-        const lens = new THREE.Mesh(lampLensGeo, lampMat);
-        lens.position.set(side * 5.55, 7.64, archZ + 0.45);
-        seg.add(lens);
-
-        // Curved camera-facing lamp halo + light pool cone
-        if (this.textures.glowSprite) {
-          const halo = new THREE.Mesh(lampHaloGeo, lampHaloMat);
-          halo.position.set(side * 5.55, 7.55, archZ + 0.65);
-          seg.add(halo);
-        }
-        const cone = new THREE.Mesh(lampConeGeo, lampConeMat);
-        cone.position.set(side * 5.2, 3.85, archZ + 0.45);
-        seg.add(cone);
-      }
-
-      const topChord = new THREE.Mesh(trussChordGeo, steelDarkMat);
-      topChord.position.set(0, 10.95, archZ);
-      const botChord = new THREE.Mesh(trussChordGeo, steelDarkMat);
-      botChord.position.set(0, 10.15, archZ);
-      seg.add(topChord, botChord);
-
-      for (let tx = -6.2; tx <= 6.2; tx += 1.55) {
-        const strut = new THREE.Mesh(trussStrutGeo, steelGalvMat);
-        strut.position.set(tx, 10.55, archZ);
-        strut.rotation.z = (Math.round(tx) % 2 === 0 ? 1 : -1) * 0.62;
-        seg.add(strut);
-      }
-
-      // Outer feeder/contact cables (clear camera sightlines during roof surfing & jumps)
-      for (const wx of [-5.85, -4.75, 4.75, 5.85]) {
-        const ins = new THREE.Mesh(insulatorGeo, insulatorMat);
-        ins.position.set(wx, 9.88, archZ);
-        seg.add(ins);
-
-        const contactWire = new THREE.Mesh(wireGeo, wireMat);
-        contactWire.position.set(wx, 9.0, 0);
-        seg.add(contactWire);
-
-        const messengerWire = new THREE.Mesh(wireGeo, wireMat);
-        messengerWire.position.set(wx, 9.68, 0);
-        seg.add(messengerWire);
-
-        for (const dz of [-12, 0, 12]) {
-          const drop = new THREE.Mesh(dropperGeo, wireMat);
-          drop.position.set(wx, 9.34, dz);
-          seg.add(drop);
+      // 4. Clean Side Wall Streetlamps (NO sky-blocking overhead truss gantries!)
+      if (i !== 7 && i % 2 === 1) {
+        for (const side of [-1, 1]) {
+          const post = new THREE.Mesh(lampPostGeo, steelDarkMat);
+          post.position.set(side * 7.55, 6.7, 0);
+          const arm = new THREE.Mesh(lampArmGeo, steelDarkMat);
+          arm.position.set(side * 6.9, 9.2, 0);
+          const lens = new THREE.Mesh(lampLensGeo, lampMat);
+          lens.position.set(side * 6.3, 9.05, 0);
+          seg.add(post, arm, lens);
+          if (this.textures.glowSprite) {
+            const halo = new THREE.Mesh(lampHaloGeo, lampHaloMat);
+            halo.position.set(side * 6.3, 9.0, 0.2);
+            seg.add(halo);
+          }
         }
       }
 
-      // 5. Trackside Signals & Electrical Cabinets
-      if (i % 2 === 0) {
-        const sigSide = i % 4 === 0 ? 1 : -1;
-        const sigZ = -SEGMENT_LENGTH * 0.34;
-        const sigPole = new THREE.Mesh(sigPoleGeo, steelGalvMat);
-        sigPole.position.set(sigSide * 6.3, 2.7, sigZ);
-        seg.add(sigPole);
-
+      // 5. Crisp Trackside Railway Signals (photo-2.jpg!)
+      if (i % 2 === 0 && i !== 7) {
+        const sigSide = i % 4 === 0 ? -1 : 1;
+        const sigZ = -SEGMENT_LENGTH * 0.3;
+        const sigPole = new THREE.Mesh(sigPoleGeo, steelDarkMat);
+        sigPole.position.set(sigSide * 6.5, 2.2, sigZ);
         const sigBox = new THREE.Mesh(sigBoxGeo, steelDarkMat);
-        sigBox.position.set(sigSide * 6.3, 4.75, sigZ);
-        seg.add(sigBox);
-
-        const gLight = new THREE.Mesh(sigLensGeo, signalGreenMat);
-        gLight.position.set(sigSide * 6.3, 5.08, sigZ + 0.21);
+        sigBox.position.set(sigSide * 6.5, 4.15, sigZ);
         const rLight = new THREE.Mesh(sigLensGeo, signalRedMat);
-        rLight.position.set(sigSide * 6.3, 4.42, sigZ + 0.21);
-        seg.add(gLight, rLight);
-
-        const hoodG = new THREE.Mesh(sigHoodGeo, steelDarkMat);
-        hoodG.position.set(sigSide * 6.3, 5.14, sigZ + 0.32);
-        const hoodR = new THREE.Mesh(sigHoodGeo, steelDarkMat);
-        hoodR.position.set(sigSide * 6.3, 4.48, sigZ + 0.32);
-        seg.add(hoodG, hoodR);
-
-        const utilBox = new THREE.Mesh(utilBoxGeo, steelGalvMat);
-        utilBox.position.set(-sigSide * 6.65, 1.25, sigZ + 4);
-        utilBox.castShadow = true;
-        seg.add(utilBox);
+        rLight.position.set(sigSide * 6.5, 4.46, sigZ + 0.18);
+        const gLight = new THREE.Mesh(sigLensGeo, signalGreenMat);
+        gLight.position.set(sigSide * 6.5, 3.84, sigZ + 0.18);
+        seg.add(sigPole, sigBox, rLight, gLight);
       }
 
-      // 6. Overpass Bridge (Segment 3) & Illuminated Subway Tunnel (Segment 7)
+      // 6. Sunlit Stone Overpass Bridge (Segment 3) & Tunnel (Segment 7)
       if (i === 3) {
         const bridge = new THREE.Group();
-        const deck = new THREE.Mesh(bridgeDeckGeo, tunnelMat);
+        const deck = new THREE.Mesh(bridgeDeckGeo, concreteCapMat);
         deck.position.set(0, 12.6, 0);
         deck.castShadow = true;
         deck.receiveShadow = true;
         bridge.add(deck);
 
         for (const gz of [-5.2, 5.2]) {
-          const girder = new THREE.Mesh(bridgeGirderGeo, bridgeGirderMat);
-          girder.position.set(0, 11.4, gz);
-          girder.castShadow = true;
-          bridge.add(girder);
-
-          const rail = new THREE.Mesh(bridgeRailGeo, steelGalvMat);
+          const rail = new THREE.Mesh(bridgeRailGeo, concreteCapMat);
           rail.position.set(0, 13.75, gz);
           bridge.add(rail);
         }
         const hazard = new THREE.Mesh(bridgeHazardGeo, hazardStripeMat);
-        hazard.position.set(0, 10.55, 5.48);
+        hazard.position.set(0, 11.95, 5.64);
         bridge.add(hazard);
 
         for (const side of [-1, 1]) {
-          const pillar = new THREE.Mesh(bridgePillarGeo, tunnelMat);
+          const pillar = new THREE.Mesh(bridgePillarGeo, concreteCapMat);
           pillar.position.set(side * 8.45, 6.1, 0);
           pillar.castShadow = true;
           pillar.receiveShadow = true;
@@ -804,7 +669,6 @@ export class World {
           tWall.receiveShadow = true;
           tunnel.add(tWall);
         }
-
         for (const pz of [tunnelLen * 0.5, -tunnelLen * 0.5]) {
           const fascia = new THREE.Mesh(tunnelPortalTopGeo, concreteCapMat);
           fascia.position.set(0, 11.6, pz);
@@ -823,74 +687,81 @@ export class World {
             rSide.position.set(side * 7.1, 5.4, tz);
             tunnel.add(rSide);
           }
-
           const fixture = new THREE.Mesh(tunnelLampFixtureGeo, tunnelStripMat);
           fixture.position.set(0, 10.05, tz);
-          tunnel.add(fixture);
-
           const glow = new THREE.Mesh(tunnelLampGlowGeo, tunnelGlowMat);
           glow.rotation.x = Math.PI / 2;
           glow.position.set(0, 9.88, tz);
-          tunnel.add(glow);
+          tunnel.add(fixture, glow);
         }
         seg.add(tunnel);
       }
 
-      // 7. Vibrant Urban Trees & Bushes Peeking Over Graffiti Walls
+      // 7. Lush Rounded Pixar Trees Peeking Over Graffiti Brick Walls (photo-2.jpg!)
       if (i !== 7) {
         for (const side of [-1, 1]) {
-          const treeCount = (i + (side > 0 ? 1 : 0)) % 2 === 0 ? 2 : 1;
-          for (let t = 0; t < treeCount; t++) {
-            const tz = t === 0 ? -10 + ((i * 5) % 7) : 11 - ((i * 3) % 6);
-            const tx = side * (9.2 + ((i + t) % 3) * 0.55);
-            const treeGroup = new THREE.Group();
-            treeGroup.position.set(tx, 0, tz);
+          const tz = (i % 2 === 0 ? -1 : 1) * 8.5;
+          const tx = side * 9.15;
+          const treeGroup = new THREE.Group();
+          treeGroup.position.set(tx, 0.4, tz);
 
-            const trunk = new THREE.Mesh(trunkGeo, barkMat);
-            trunk.position.y = 2.2;
-            trunk.castShadow = true;
-            treeGroup.add(trunk);
+          const trunk = new THREE.Mesh(trunkGeo, barkMat);
+          trunk.position.y = 2.3;
+          trunk.castShadow = true;
+          treeGroup.add(trunk);
 
-            const fMat1 = foliageMats[(i + t + (side > 0 ? 1 : 0)) % foliageMats.length];
-            const fMat2 = foliageMats[(i + t + 2) % foliageMats.length];
+          const fMat1 = foliageMats[(i + (side > 0 ? 1 : 0)) % foliageMats.length];
+          const fMat2 = foliageMats[(i + 2) % foliageMats.length];
 
-            const crown1 = new THREE.Mesh(canopyLgGeo, fMat1);
-            crown1.position.set(0, 5.1, 0);
-            crown1.scale.set(1.05, 0.85, 1.05);
-            crown1.castShadow = true;
-            treeGroup.add(crown1);
+          const crown1 = new THREE.Mesh(canopyLgGeo, fMat1);
+          crown1.position.set(0, 5.7, 0);
+          crown1.scale.set(1.06, 0.92, 1.06);
+          crown1.castShadow = true;
 
-            const crown2 = new THREE.Mesh(canopyMdGeo, fMat2);
-            crown2.position.set(-side * 1.15, 4.65, 0.85);
-            crown2.scale.set(0.95, 0.8, 0.95);
-            treeGroup.add(crown2);
+          const crown2 = new THREE.Mesh(canopyMdGeo, fMat2);
+          crown2.position.set(-side * 1.15, 5.2, 0.85);
 
-            const crown3 = new THREE.Mesh(canopyMdGeo, fMat1);
-            crown3.position.set(side * 0.7, 5.95, -0.7);
-            crown3.scale.set(0.85, 0.78, 0.85);
-            treeGroup.add(crown3);
+          const crown3 = new THREE.Mesh(canopyMdGeo, fMat1);
+          crown3.position.set(side * 0.75, 6.65, -0.65);
+          crown3.scale.set(0.88, 0.85, 0.88);
 
-            seg.add(treeGroup);
-          }
+          treeGroup.add(crown1, crown2, crown3);
+          seg.add(treeGroup);
 
           const bush = new THREE.Mesh(bushGeo, foliageMats[(i + 3) % foliageMats.length]);
-          bush.position.set(side * 8.45, 3.85, side > 0 ? 3.5 : -4.5);
-          bush.scale.set(1.1, 0.75, 1.45);
+          bush.position.set(side * 8.55, 4.45, -tz * 0.5);
+          bush.scale.set(1.15, 0.85, 1.45);
           seg.add(bush);
         }
       }
 
-      // 8. Studio-Art Stylized Multi-Story Cityscape Buildings
+      // 8. Colorful Street Clotheslines Spanning High Between Buildings (photo-2.jpg detail!)
+      if (i === 1 || i === 5) {
+        const lineY = 14.5;
+        const wire = new THREE.Mesh(clotheslineGeo, steelDarkMat);
+        wire.position.set(0, lineY, 0);
+        seg.add(wire);
+        for (let c = 0; c < 4; c++) {
+          const cx = -4.5 + c * 3.0;
+          const cloth = new THREE.Mesh(clothGeo, laundryMats[(i + c) % laundryMats.length]);
+          cloth.position.set(cx, lineY - 0.72, 0);
+          cloth.rotation.z = Math.sin(c * 1.7) * 0.1;
+          seg.add(cloth);
+        }
+      }
+
+      // 9. User's Nano Banana Buildings + Rooftop Water Towers, Fire Escapes & Striped Awnings!
       for (const side of [-1, 1]) {
         for (let b = 0; b < 2; b++) {
-          const bW = 7.6 + ((i * 3 + b * 5) % 4);
-          const bH = 14 + ((i * 7 + b * 11 + (side > 0 ? 5 : 0)) % 18);
-          const bD = 12.6 + ((i * 5 + b * 3) % 4);
+          const bW = 8.0 + ((i * 3 + b * 5) % 4);
+          const bH = 14 + ((i * 5 + b * 9 + (side > 0 ? 4 : 0)) % 14);
+          const bD = 13.0 + ((i * 5 + b * 3) % 4);
           const matIdx = (i + b * 2 + (side > 0 ? 1 : 0)) % buildingMaterials.length;
           const bMat = buildingMaterials[matIdx];
 
-          const bx = side * (13.2 + bW * 0.48);
+          const bx = side * (13.3 + bW * 0.48);
           const bz = b === 0 ? -9.2 : 9.2;
+          const innerFaceX = bx - side * (bW * 0.5);
 
           const bMesh = new THREE.Mesh(unitBoxGeo, bMat);
           bMesh.scale.set(bW, bH, bD);
@@ -898,23 +769,67 @@ export class World {
           bMesh.receiveShadow = true;
           seg.add(bMesh);
 
+          // Cream architectural stone cornice parapet
           const parapet = new THREE.Mesh(unitBoxGeo, roofParapetMat);
-          parapet.scale.set(bW + 0.55, 0.75, bD + 0.55);
-          parapet.position.set(bx, bH + 0.35, bz);
+          parapet.scale.set(bW + 0.65, 0.85, bD + 0.65);
+          parapet.position.set(bx, bH + 0.4, bz);
           seg.add(parapet);
 
-          const hvac = new THREE.Mesh(hvacUnitGeo, hvacMat);
-          hvac.position.set(bx - side * (bW * 0.16), bH + 1.25, bz + (b === 0 ? 1.5 : -1.5));
-          seg.add(hvac);
+          // 3D Striped Shop Awning jutting out above the brick wall level (photo-1 & photo-2!)
+          const awMat = awningMats[(i + b + (side > 0 ? 1 : 0)) % awningMats.length];
+          const awning = new THREE.Mesh(awningGeo, awMat);
+          awning.position.set(innerFaceX - side * 0.55, 6.3, bz);
+          awning.rotation.z = side * 0.36;
+          seg.add(awning);
 
-          if (bH >= 25) {
-            const spire = new THREE.Mesh(spireGeo, steelGalvMat);
-            spire.position.set(bx, bH + 2.9, bz);
-            seg.add(spire);
+          // 3D Black Iron Fire-Escape Balconies on alternating buildings (photo-2.jpg!)
+          if ((i + b) % 2 === 0) {
+            for (const fy of [9.6, 13.2]) {
+              if (fy < bH - 1.5) {
+                const plat = new THREE.Mesh(firePlatformGeo, steelDarkMat);
+                plat.position.set(innerFaceX - side * 0.55, fy, bz + 1.5);
+                const rail = new THREE.Mesh(fireRailGeo, steelDarkMat);
+                rail.position.set(innerFaceX - side * 1.05, fy + 0.38, bz + 1.5);
+                seg.add(plat, rail);
+              }
+            }
+            if (bH > 15.5) {
+              const ladder = new THREE.Mesh(fireLadderGeo, steelDarkMat);
+              ladder.position.set(innerFaceX - side * 0.78, 11.4, bz + 1.5);
+              ladder.rotation.x = 0.48;
+              seg.add(ladder);
+            }
+          }
 
-            const beacon = new THREE.Mesh(beaconGeo, beaconMat);
-            beacon.position.set(bx, bH + 5.3, bz);
-            seg.add(beacon);
+          // Iconic Wooden Rooftop Water Tower (photo-2.jpg!)
+          if ((i + b) % 3 === 0) {
+            const wt = new THREE.Group();
+            wt.position.set(bx - side * 1.1, bH + 0.8, bz - 1.2);
+            for (const lx of [-0.95, 0.95]) {
+              for (const lz of [-0.95, 0.95]) {
+                const leg = new THREE.Mesh(towerLegGeo, woodRoofMat);
+                leg.position.set(lx, 1.1, lz);
+                wt.add(leg);
+              }
+            }
+            const tank = new THREE.Mesh(towerTankGeo, woodTowerMat);
+            tank.position.y = 3.45;
+            const roof = new THREE.Mesh(towerRoofGeo, woodRoofMat);
+            roof.position.y = 5.45;
+            wt.add(tank, roof);
+            seg.add(wt);
+          } else {
+            // Rooftop HVAC + Satellite Dish (photo-2.jpg!)
+            const hvac = new THREE.Mesh(hvacUnitGeo, hvacMat);
+            hvac.position.set(bx - side * (bW * 0.15), bH + 1.3, bz + 1.2);
+            seg.add(hvac);
+
+            if ((i + b) % 2 === 1) {
+              const dish = new THREE.Mesh(dishBowlGeo, dishMat);
+              dish.position.set(bx - side * (bW * 0.22), bH + 1.65, bz - 2.2);
+              dish.rotation.set(0.7, side * 0.6, 0.5);
+              seg.add(dish);
+            }
           }
         }
       }
@@ -930,10 +845,6 @@ export class World {
     this.currentPhaseName = 'DAY';
   }
 
-  /**
-   * Cycles immediately to the next time-of-day phase (DAY -> SUNSET -> NIGHT -> DAY)
-   * when the player clicks the time badge or presses T.
-   */
   cyclePhaseManual() {
     const phases = DAY_CYCLE.phases;
     const step = DAY_CYCLE.periodSeconds / phases.length;
@@ -950,11 +861,8 @@ export class World {
 
   update(dt, speed, playerPos, isJetpack, isPlaying, distance = 0) {
     this._elapsed += dt;
-
-    // Update global Subway Surfers Curved-World horizon & S-bend uniforms
     updateCurvedWorld(distance, isPlaying, this._elapsed, isJetpack);
 
-    // Scroll track segments seamlessly
     if (speed > 0) {
       for (const seg of this.segments) {
         seg.position.z += speed * dt;
@@ -964,7 +872,6 @@ export class World {
       }
     }
 
-    // Dynamic Day -> Sunset -> Night -> Day cycle (holds crisp sunny Day on menu)
     if (isPlaying) {
       this.cycleTime = (this.cycleTime + dt) % DAY_CYCLE.periodSeconds;
     } else {
@@ -993,7 +900,7 @@ export class World {
     this._c1.setHex(pA.sunColor);
     this._c2.setHex(pB.sunColor);
     this.sunLight.color.copy(this._c1).lerp(this._c2, blend);
-    this.sunLight.intensity = THREE.MathUtils.lerp(pA.sunIntensity, pB.sunIntensity, blend) * 1.18;
+    this.sunLight.intensity = THREE.MathUtils.lerp(pA.sunIntensity, pB.sunIntensity, blend) * 1.2;
 
     this._c1.setHex(pA.hemiSky);
     this._c2.setHex(pB.hemiSky);
@@ -1002,7 +909,7 @@ export class World {
     this._c1.setHex(pA.hemiGround);
     this._c2.setHex(pB.hemiGround);
     this.hemiLight.groundColor.copy(this._c1).lerp(this._c2, blend);
-    this.hemiLight.intensity = THREE.MathUtils.lerp(pA.hemiIntensity, pB.hemiIntensity, blend) * 1.05;
+    this.hemiLight.intensity = THREE.MathUtils.lerp(pA.hemiIntensity, pB.hemiIntensity, blend) * 1.08;
 
     this.nightFactor = THREE.MathUtils.lerp(pA.nightFactor, pB.nightFactor, blend);
     if (this.nightFactor < 0.22) this.currentPhaseName = 'DAY';
@@ -1010,28 +917,41 @@ export class World {
     else this.currentPhaseName = 'NIGHT';
 
     const sunsetPeak = Math.sin(this.nightFactor * Math.PI);
-    this.scene.fog.density = 0.0049 + sunsetPeak * 0.0014 + this.nightFactor * 0.0009;
-    this.scene.environmentIntensity = THREE.MathUtils.lerp(0.78, 0.3, this.nightFactor);
-    this.renderer.toneMappingExposure = 1.12 + sunsetPeak * 0.05 - this.nightFactor * 0.06;
+    this.scene.fog.density = 0.0044 + sunsetPeak * 0.0014 + this.nightFactor * 0.0009;
+    this.scene.environmentIntensity = THREE.MathUtils.lerp(0.72, 0.28, this.nightFactor);
+    this.renderer.toneMappingExposure = 1.15 + sunsetPeak * 0.04 - this.nightFactor * 0.08;
 
     this.rimLight.color.setHex(sunsetPeak > 0.4 ? 0xffa866 : this.nightFactor > 0.65 ? 0x72a8ff : 0xa8dbff);
-    this.rimLight.intensity = 0.36 + sunsetPeak * 0.22 + this.nightFactor * 0.16;
+    this.rimLight.intensity = 0.4 + sunsetPeak * 0.22 + this.nightFactor * 0.16;
 
     const sunElev = THREE.MathUtils.lerp(0.56, -0.14, this.nightFactor);
     const sunAzim = THREE.MathUtils.lerp(0.32, 0.14, this.nightFactor);
     this._sunDir.set(sunAzim, sunElev, -0.88).normalize();
 
-    const lightHeight = this.nightFactor > 0.72 ? 32 : THREE.MathUtils.lerp(38, 17, sunsetPeak);
+    const lightHeight = this.nightFactor > 0.72 ? 32 : THREE.MathUtils.lerp(40, 17, sunsetPeak);
     const lightX = (this.nightFactor > 0.72 ? -18 : 22) + playerPos.x * 0.45;
-    this.sunLight.position.set(lightX, lightHeight, 16);
+    this.sunLight.position.set(lightX, lightHeight, 18);
     this.sunLight.target.position.set(playerPos.x * 0.45, 0, -12);
     this.sunLight.target.updateMatrixWorld();
+
+    // Update 3D Cartoon Clouds tint & gentle sky drift
+    if (this.cloudMat) {
+      this._c1.setHex(0xffffff);
+      this._c2.setHex(sunsetPeak > 0.35 ? 0xffc899 : 0x263858);
+      this.cloudMat.color.copy(this._c1).lerp(this._c2, Math.max(sunsetPeak * 0.65, this.nightFactor * 0.85));
+      this.cloudMat.emissiveIntensity = THREE.MathUtils.lerp(0.35, 0.04, this.nightFactor);
+    }
+    if (this.clouds) {
+      for (const c of this.clouds) {
+        c.group.position.x = c.baseX + Math.sin(this._elapsed * 0.18 + c.phase) * 3.5;
+      }
+    }
 
     const u = this.skyMat.uniforms;
     u.uTime.value = this._elapsed;
     u.uNightFactor.value = this.nightFactor;
-    u.uTopColor.value.copy(this.scene.background).multiplyScalar(0.78);
-    u.uMidColor.value.copy(this.scene.background).lerp(this.scene.fog.color, 0.45);
+    u.uTopColor.value.copy(this.scene.background).multiplyScalar(0.8);
+    u.uMidColor.value.copy(this.scene.background).lerp(this.scene.fog.color, 0.42);
     u.uHorizonColor.value.copy(this.scene.fog.color);
     u.uSunDir.value.copy(this._sunDir);
     u.uSunColor.value.copy(this.sunLight.color);
@@ -1051,33 +971,24 @@ export class World {
     for (const m of this.lampMaterials) {
       m.emissiveIntensity = 0.25 + this.nightFactor * 2.25;
     }
-    for (let i = 0; i < this.lampHaloMaterials.length; i++) {
-      const hm = this.lampHaloMaterials[i];
-      hm.opacity = i === 0
-        ? 0.06 + this.nightFactor * 0.58
-        : 0.015 + this.nightFactor * 0.14;
+    for (const hm of this.lampHaloMaterials) {
+      hm.opacity = 0.06 + this.nightFactor * 0.58;
     }
     for (const m of this.windowMaterials) {
       m.emissiveIntensity = 0.04 + this.nightFactor * 0.92;
     }
 
-    const pulse = Math.sin(this._elapsed * 4.5) > 0.15 ? 1 : 0.2;
-    for (const bm of this.beaconMaterials) {
-      bm.color.setRGB(pulse, 0.12 * pulse, 0.08 * pulse);
-    }
-
-    // Camera Follow + Dynamic FOV + Framerate-Independent Shake
+    // Camera Follow + Dynamic FOV + Shake
     const targetCamX = playerPos.x * 0.68;
     const targetCamY = isJetpack ? playerPos.y + 4.2 : Math.max(5.3, playerPos.y + 5.0);
     const targetCamZ = isJetpack ? 11.4 : 9.1;
 
     if (!isPlaying) {
-      // Heroic Subway Surfers showcase angle framing the rigged GLB runner & guard
-      const sway = Math.sin(this._elapsed * 0.8) * 0.75;
-      this.camera.position.x = THREE.MathUtils.lerp(this.camera.position.x, sway + 1.35, Math.min(1, dt * 3));
-      this.camera.position.y = THREE.MathUtils.lerp(this.camera.position.y, 3.65, Math.min(1, dt * 3));
-      this.camera.position.z = THREE.MathUtils.lerp(this.camera.position.z, 6.8, Math.min(1, dt * 3));
-      this.camera.lookAt(0, 2.1, -2.5);
+      const sway = Math.sin(this._elapsed * 0.8) * 0.7;
+      this.camera.position.x = THREE.MathUtils.lerp(this.camera.position.x, sway + 1.25, Math.min(1, dt * 3));
+      this.camera.position.y = THREE.MathUtils.lerp(this.camera.position.y, 3.4, Math.min(1, dt * 3));
+      this.camera.position.z = THREE.MathUtils.lerp(this.camera.position.z, 6.4, Math.min(1, dt * 3));
+      this.camera.lookAt(0, 1.85, -2.5);
     } else {
       this.camera.position.x = THREE.MathUtils.lerp(this.camera.position.x, targetCamX, Math.min(1, dt * 9));
       this.camera.position.y = THREE.MathUtils.lerp(this.camera.position.y, targetCamY, Math.min(1, dt * 7));
