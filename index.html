@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#1e88e5" />
+  <title>Subway Dash 3D — Endless Runner</title>
+  <meta name="description" content="Fast-paced 3D endless subway runner with Curved-World visuals, animated 3D characters, trains, ramps, power-ups, hoverboards, dynamic day-to-night cycle, and character shop." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%231e88e5'/%3E%3Crect x='14' y='12' width='36' height='36' rx='8' fill='%23ffca28' stroke='%23102032' stroke-width='4'/%3E%3Crect x='20' y='18' width='24' height='12' rx='3' fill='%23102032'/%3E%3Ccircle cx='23' cy='39' r='4' fill='%23fff'/%3E%3Ccircle cx='41' cy='39' r='4' fill='%23fff'/%3E%3Cpath d='M16 54l6-6h20l6 6' stroke='%23fff' stroke-width='4' fill='none' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <script type="module" crossorigin src="./assets/index-CSr3EZkc.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-B-4cdy4x.css">
+</head>
+<body>
+  <div id="game-root">
+    <!-- Loading Screen while 3D Rigged Models & Studio Textures Load -->
+    <div id="loading-overlay" class="loading-overlay" aria-live="polite">
+      <div class="loading-box">
+        <div class="loading-title">SUBWAY DASH 3D</div>
+        <div class="loading-track"><div id="loading-bar" class="loading-bar"></div></div>
+        <div id="loading-status" class="loading-status">LOADING 3D ASSETS...</div>
+      </div>
+    </div>
+
+    <!-- 3D WebGL Canvas Mount -->
+    <div id="canvas-container" aria-label="Subway Dash 3D Game Viewport"></div>
+
+    <!-- Flash / Shockwave Screen Overlay -->
+    <div id="fx-overlay" class="fx-overlay" aria-hidden="true"></div>
+
+    <!-- Top Gameplay HUD -->
+    <header id="hud" class="hud hidden">
+      <div class="hud-left">
+        <button id="btn-pause" class="icon-btn" title="Pause (P / Esc)" aria-label="Pause Game">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1.5"/><rect x="14" y="4" width="4" height="16" rx="1.5"/></svg>
+        </button>
+        <button id="btn-mute-hud" class="icon-btn" title="Toggle Sound (M)" aria-label="Toggle Sound">
+          <svg class="sound-on" viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>
+          <svg class="sound-off hidden" viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/></svg>
+        </button>
+        <button id="time-badge" class="pill-badge time-badge" title="Switch Day / Sunset / Night (T)" aria-label="Switch Time of Day">DAY</button>
+      </div>
+
+      <div class="hud-right">
+        <div class="score-stack">
+          <div class="score-row">
+            <span id="hud-mult" class="mult-badge">x1</span>
+            <span id="hud-score" class="score-val">000000</span>
+          </div>
+          <div class="coins-row">
+            <span class="coin-dot" aria-hidden="true"></span>
+            <span id="hud-coins" class="coins-val">0</span>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Active Power-up Bars -->
+    <div id="powerup-bars" class="powerup-bars hidden"></div>
+
+    <!-- Hoverboard Quick Action Button (Mobile + Desktop click / Space) -->
+    <button id="btn-hoverboard" class="hoverboard-fab hidden" title="Activate Hoverboard (Space / Double-Tap)">
+      <span class="hb-icon" aria-hidden="true">⚡</span>
+      <span class="hb-label">BOARD</span>
+      <span id="hud-hb-count" class="hb-count">3</span>
+    </button>
+
+    <!-- Stumble / Event Toast -->
+    <div id="event-toast" class="event-toast hidden"></div>
+
+    <!-- Title / Main Menu Overlay -->
+    <section id="menu-screen" class="overlay menu-overlay">
+      <div class="menu-topbar">
+        <div class="stat-chip">
+          <span class="chip-label">BEST</span>
+          <span id="menu-best" class="chip-value">0</span>
+        </div>
+        <div class="stat-chip coin-chip">
+          <span class="coin-dot" aria-hidden="true"></span>
+          <span id="menu-coins" class="chip-value">0</span>
+        </div>
+        <button id="btn-mute-menu" class="icon-btn" title="Toggle Sound" aria-label="Toggle Sound">
+          <svg class="sound-on" viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>
+          <svg class="sound-off hidden" viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/></svg>
+        </button>
+      </div>
+
+      <div class="title-block">
+        <h1 class="game-logo">
+          <span class="logo-top">SUBWAY</span>
+          <span class="logo-bottom">DASH 3D</span>
+        </h1>
+        <p class="logo-sub">DODGE TRAINS &bull; SURF ROOFS &bull; OUTRUN THE GUARD</p>
+      </div>
+
+      <div class="menu-footer">
+        <div class="controls-strip">
+          <span><strong>PC:</strong> Arrows / WASD &bull; Space = Board</span>
+          <span><strong>Touch:</strong> Swipe &bull; Double-Tap = Board</span>
+        </div>
+        <div class="menu-actions">
+          <button id="btn-shop" class="arcade-btn btn-secondary">
+            <span>SHOP</span>
+          </button>
+          <button id="btn-play" class="arcade-btn btn-primary">
+            <span>TAP TO PLAY</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Pause Overlay -->
+    <section id="pause-screen" class="overlay modal-overlay hidden">
+      <div class="modal-card compact-card">
+        <h2 class="modal-title">PAUSED</h2>
+        <div class="pause-stats">
+          <div><span>SCORE</span><strong id="pause-score">0</strong></div>
+          <div><span>COINS</span><strong id="pause-coins">0</strong></div>
+        </div>
+        <div class="modal-btn-col">
+          <button id="btn-resume" class="arcade-btn btn-primary">RESUME</button>
+          <button id="btn-restart-pause" class="arcade-btn btn-secondary">RESTART</button>
+          <button id="btn-home-pause" class="arcade-btn btn-ghost">MAIN MENU</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3-2-1 Countdown Overlay -->
+    <div id="countdown-overlay" class="countdown-overlay hidden">
+      <div id="countdown-number" class="countdown-number">3</div>
+    </div>
+
+    <!-- Game Over Overlay -->
+    <section id="gameover-screen" class="overlay modal-overlay hidden">
+      <div class="modal-card gameover-card">
+        <div id="new-best-banner" class="new-best-banner hidden">NEW HIGH SCORE!</div>
+        <h2 class="modal-title">CAUGHT!</h2>
+        <p id="gameover-reason" class="gameover-reason">The inspector caught up to you!</p>
+
+        <div class="summary-grid">
+          <div class="summary-tile">
+            <span class="summary-label">SCORE</span>
+            <strong id="go-score" class="summary-val">0</strong>
+          </div>
+          <div class="summary-tile">
+            <span class="summary-label">BEST</span>
+            <strong id="go-best" class="summary-val">0</strong>
+          </div>
+          <div class="summary-tile coin-tile">
+            <span class="summary-label">COINS</span>
+            <strong id="go-coins" class="summary-val">+0</strong>
+          </div>
+          <div class="summary-tile">
+            <span class="summary-label">TOTAL BANK</span>
+            <strong id="go-bank" class="summary-val">0</strong>
+          </div>
+        </div>
+
+        <div class="modal-btn-row">
+          <button id="btn-go-shop" class="arcade-btn btn-secondary">SHOP</button>
+          <button id="btn-go-retry" class="arcade-btn btn-primary">PLAY AGAIN</button>
+        </div>
+        <button id="btn-go-home" class="text-link-btn">Back to Main Menu</button>
+      </div>
+    </section>
+
+    <!-- Shop Modal -->
+    <section id="shop-screen" class="overlay modal-overlay hidden">
+      <div class="modal-card shop-card">
+        <div class="shop-header">
+          <h2 class="modal-title">STREET SHOP</h2>
+          <div class="shop-header-right">
+            <div class="stat-chip coin-chip">
+              <span class="coin-dot" aria-hidden="true"></span>
+              <span id="shop-coins" class="chip-value">0</span>
+            </div>
+            <button id="btn-shop-close" class="icon-btn close-btn" aria-label="Close Shop">&times;</button>
+          </div>
+        </div>
+
+        <nav class="shop-tabs" role="tablist">
+          <button class="shop-tab active" data-tab="characters" role="tab" aria-selected="true">RUNNERS</button>
+          <button class="shop-tab" data-tab="boards" role="tab" aria-selected="false">BOARDS</button>
+          <button class="shop-tab" data-tab="upgrades" role="tab" aria-selected="false">UPGRADES</button>
+        </nav>
+
+        <div id="shop-content" class="shop-content"></div>
+      </div>
+    </section>
+  </div>
+
+</body>
+</html>
