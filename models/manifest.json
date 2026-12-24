@@ -1,9 +1,9 @@
 {
-  "jake": null,
+  "jake": { "url": "./models/jake.glb", "yawOffset": 3.14159265 },
   "tricky": null,
   "fresh": null,
   "king": null,
   "yutani": "./models/runner_bot.glb",
-  "guard": null,
+  "guard": { "url": "./models/guard.glb", "yawOffset": 0 },
   "bulldog": null
 }
