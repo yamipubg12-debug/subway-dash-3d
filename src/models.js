@@ -1,25 +1,28 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { applyCurvedWorld } from './curvedWorld.js';
 
 const DEFAULT_MANIFEST = {
-  jake: null,
+  jake: { url: './models/jake.glb', yawOffset: Math.PI },
   tricky: null,
   fresh: null,
   king: null,
   yutani: './models/runner_bot.glb',
-  guard: null,
+  guard: { url: './models/guard.glb', yawOffset: 0 },
   bulldog: null,
 };
 
 const _scratchBox = new THREE.Box3();
 const _scratchSize = new THREE.Vector3();
+const IS_MOBILE = typeof navigator !== 'undefined' && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
 
 /**
  * Loads the optional character GLB manifest and preloads any configured rigged
- * `.glb` models (Jake, Inspector Guard, Bulldog, Yutani, etc.) with graceful
- * fallback to null for any character slot not assigned a `.glb` file yet.
+ * `.glb` models (Draco & Meshopt compressed supported) with graceful fallback
+ * to null for any character slot not assigned a `.glb` file yet.
  */
 export async function loadCharacterModels(loadingManager = undefined) {
   let manifest = { ...DEFAULT_MANIFEST };
@@ -36,32 +39,54 @@ export async function loadCharacterModels(loadingManager = undefined) {
   }
 
   const loader = new GLTFLoader(loadingManager);
+  const dracoLoader = new DRACOLoader(loadingManager);
+  dracoLoader.setDecoderPath('./draco/');
+  loader.setDRACOLoader(dracoLoader);
+  loader.setMeshoptDecoder(MeshoptDecoder);
+
   const urlCache = new Map();
 
-  const loadUrl = (url) => {
+  const loadEntry = (entry) => {
+    const url = typeof entry === 'string' ? entry : entry && typeof entry === 'object' ? entry.url : null;
+    const yawOffset = entry && typeof entry === 'object' && typeof entry.yawOffset === 'number' ? entry.yawOffset : undefined;
     if (!url || typeof url !== 'string') return Promise.resolve(null);
-    if (urlCache.has(url)) return urlCache.get(url);
-    const p = new Promise((resolve) => {
-      loader.load(
-        url,
-        (gltf) => resolve(gltf),
-        undefined,
-        () => resolve(null)
-      );
+    if (!urlCache.has(url)) {
+      const p = new Promise((resolve) => {
+        loader.load(
+          url,
+          (gltf) => resolve(gltf),
+          undefined,
+          () => resolve(null)
+        );
+      });
+      urlCache.set(url, p);
+    }
+    return urlCache.get(url).then((gltf) => {
+      if (!gltf) return null;
+      return yawOffset !== undefined ? { ...gltf, manifestYawOffset: yawOffset } : gltf;
     });
-    urlCache.set(url, p);
-    return p;
   };
 
   const keys = Object.keys(manifest);
-  const loaded = await Promise.all(keys.map((k) => loadUrl(manifest[k])));
-  const models = {};
-  for (let i = 0; i < keys.length; i++) {
-    models[keys[i]] = loaded[i];
+  try {
+    const loaded = await Promise.all(keys.map((k) => loadEntry(manifest[k])));
+    const models = {};
+    for (let i = 0; i < keys.length; i++) {
+      models[keys[i]] = loaded[i];
+    }
+    // Backward-compatible alias for Yutani robot
+    models.runnerBot = models.yutani || null;
+    return models;
+  } finally {
+    dracoLoader.dispose();
   }
-  // Backward-compatible alias for Yutani robot
-  models.runnerBot = models.yutani || null;
-  return models;
+}
+
+function tuneGLBMaterialTextures(mat) {
+  if (!IS_MOBILE) return;
+  for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'aoMap']) {
+    if (mat[key]) mat[key].anisotropy = 1;
+  }
 }
 
 /**
@@ -87,12 +112,14 @@ export function prepareRiggedGLB(
     if (Array.isArray(obj.material)) {
       obj.material = obj.material.map((m) => {
         const cloned = m.clone();
+        tuneGLBMaterialTextures(cloned);
         if (onMaterial) onMaterial(cloned, obj);
         applyCurvedWorld(cloned);
         return cloned;
       });
     } else if (obj.material) {
       const cloned = obj.material.clone();
+      tuneGLBMaterialTextures(cloned);
       if (onMaterial) onMaterial(cloned, obj);
       applyCurvedWorld(cloned);
       obj.material = cloned;
@@ -102,7 +129,7 @@ export function prepareRiggedGLB(
   const holder = new THREE.Group();
   const inner = new THREE.Group();
   inner.add(root);
-  inner.rotation.y = yawOffset;
+  inner.rotation.y = typeof gltf.manifestYawOffset === 'number' ? gltf.manifestYawOffset : yawOffset;
   holder.add(inner);
 
   holder.updateMatrixWorld(true);
@@ -148,7 +175,7 @@ export function createRiggedAnimator(root, animations = []) {
     run: ['Run', 'Running', 'Sprint', 'Gallop', 'Walk'],
     jump: ['Jump', 'WalkJump', 'Leap', 'Run', 'Running'],
     roll: ['Roll', 'Slide', 'Sneak_Pose', 'Crouch', 'Sitting', 'Idle'],
-    stumble: ['Stumble', 'Trip', 'Hit', 'No', 'Death', 'Run', 'Idle'],
+    stumble: ['Stumble', 'Trip', 'Hit', 'sad_pose', 'headShake', 'No', 'Death', 'Run', 'Idle'],
   };
 
   const actions = {};

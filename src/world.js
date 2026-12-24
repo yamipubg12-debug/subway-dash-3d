@@ -697,16 +697,19 @@ export class World {
 
         if (i !== 7) {
           for (const iz of [-7, 8]) {
-            const ivyTop = new THREE.Mesh(ivyBlobGeo, ivyMat);
-            ivyTop.position.set(side * 7.45, 4.35, iz);
-            ivyTop.scale.set(0.95, 0.72, 1.35);
-            const vine1 = new THREE.Mesh(ivyVineGeo, ivyMat);
-            vine1.position.set(side * 7.26, 3.65, iz - 0.35);
-            vine1.rotation.z = side * 0.12;
-            const vine2 = new THREE.Mesh(ivyVineGeo, ivyMat);
-            vine2.position.set(side * 7.26, 3.4, iz + 0.3);
-            vine2.scale.set(0.85, 1.2, 0.85);
-            seg.add(ivyTop, vine1, vine2);
+            const tuftBase = new THREE.Mesh(foliageClusterGeo, foliageBottomMats[i % foliageBottomMats.length]);
+            tuftBase.position.set(side * 7.62, 4.42, iz);
+            tuftBase.scale.set(0.52, 0.34, 0.85);
+            tuftBase.receiveShadow = true;
+
+            const tuftMid = new THREE.Mesh(foliageClusterGeo, ivyMat);
+            tuftMid.position.set(side * 7.45, 4.3, iz + 0.38);
+            tuftMid.scale.set(0.38, 0.28, 0.56);
+
+            const tuftTip = new THREE.Mesh(foliageClusterGeo, foliageTopMats[i % foliageTopMats.length]);
+            tuftTip.position.set(side * 7.58, 4.62, iz - 0.18);
+            tuftTip.scale.set(0.36, 0.26, 0.52);
+            seg.add(tuftBase, tuftMid, tuftTip);
           }
 
           if ((i + (side > 0 ? 1 : 0)) % 2 === 0) {

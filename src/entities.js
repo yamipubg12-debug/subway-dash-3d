@@ -106,27 +106,32 @@ export class RunnerEntity {
     // Automatically load rigged `.glb` if configured for this character (Jake, Yutani, etc.)
     const gltf = this.models?.[characterId] || null;
     if (gltf) {
-      const isYutaniBot = characterId === 'yutani';
-      const hoodieCol = isYutaniBot ? new THREE.Color(C.hoodie) : null;
-      const pantsCol = isYutaniBot ? new THREE.Color(C.pants) : null;
+      const hoodieCol = new THREE.Color(C.hoodie);
+      const pantsCol = new THREE.Color(C.pants);
+      const accentCol = new THREE.Color(C.hat);
 
       const prepared = prepareRiggedGLB(gltf, {
         targetHeight: 1.9,
         yawOffset: Math.PI,
         castShadow: true,
         receiveShadow: true,
-        onMaterial: isYutaniBot
-          ? (m) => {
-              const mName = (m.name || '').toLowerCase();
-              if (mName.includes('main')) {
-                m.color.copy(hoodieCol);
-                m.roughness = 0.38;
-              } else if (mName.includes('grey') || mName.includes('gray')) {
-                m.color.copy(pantsCol);
-                m.roughness = 0.48;
-              }
-            }
-          : null,
+        onMaterial: (m) => {
+          // Preserve original albedo textures on textured custom Pixar `.glb` characters
+          if (m.map) return;
+          const mName = (m.name || '').toLowerCase();
+          if (mName.includes('main') || mName.includes('highlimbs') || mName.includes('surface')) {
+            m.color.copy(hoodieCol);
+            m.roughness = 0.42;
+            m.metalness = 0.08;
+          } else if (mName.includes('joints')) {
+            m.color.copy(accentCol);
+            m.roughness = 0.45;
+            m.metalness = 0.12;
+          } else if (mName.includes('grey') || mName.includes('gray')) {
+            m.color.copy(pantsCol);
+            m.roughness = 0.48;
+          }
+        },
       });
 
       if (prepared) {
