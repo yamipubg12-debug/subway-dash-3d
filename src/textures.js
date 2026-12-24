@@ -807,7 +807,46 @@ export function createTextureLibrary(loadingManager = undefined) {
   }
 
   // =========================================================================
-  // 11. SOFT GLOW, RADIAL BLOB SHADOW & GROUNDED CONTACT-SHADOW AO STRIPS
+  // 11. PROCEDURAL TEXTURED TREE BARK (Diffuse + Sobel Normal + Roughness)
+  // =========================================================================
+  {
+    const W = 256;
+    const H = 256;
+    const diff = makeCanvas(W, H);
+    const height = makeCanvas(W, H);
+    const rough = makeCanvas(W, H);
+    const ctx = diff.ctx;
+    const hctx = height.ctx;
+    const rctx = rough.ctx;
+
+    ctx.fillStyle = '#5e3b22';
+    ctx.fillRect(0, 0, W, H);
+    hctx.fillStyle = '#707070';
+    hctx.fillRect(0, 0, W, H);
+    rctx.fillStyle = '#ececec'; // ~0.92 matte wood bark
+    rctx.fillRect(0, 0, W, H);
+
+    // Stylized vertical bark ridges and warm shadow crevices
+    for (let i = 0; i < 140; i++) {
+      const bx = rand() * W;
+      const bw = 4 + rand() * 12;
+      const by = rand() * H;
+      const bh = 38 + rand() * 110;
+      const isDark = rand() > 0.45;
+      ctx.fillStyle = isDark ? 'rgba(42,24,12,0.5)' : 'rgba(136,88,50,0.38)';
+      ctx.fillRect(bx, by, bw, bh);
+      const hv = isDark ? 65 : 195;
+      hctx.fillStyle = `rgb(${hv},${hv},${hv})`;
+      hctx.fillRect(bx, by, bw, bh);
+    }
+
+    lib.bark = finalizeCanvasTex(diff.canvas, 2, 2, true);
+    lib.barkNormal = buildNormalMapFromHeight(height.canvas, 2.4, 2, 2);
+    lib.barkRoughness = finalizeCanvasTex(rough.canvas, 2, 2, false);
+  }
+
+  // =========================================================================
+  // 12. SOFT GLOW, RADIAL BLOB SHADOW & GROUNDED CONTACT-SHADOW AO STRIPS
   // =========================================================================
   {
     const { canvas, ctx } = makeCanvas(128, 128);
@@ -824,39 +863,55 @@ export function createTextureLibrary(loadingManager = undefined) {
   {
     const { canvas, ctx } = makeCanvas(128, 128);
     const g = ctx.createRadialGradient(64, 64, 8, 64, 64, 62);
-    g.addColorStop(0, 'rgba(24,18,12,0.58)');
-    g.addColorStop(0.52, 'rgba(24,18,12,0.28)');
-    g.addColorStop(1, 'rgba(24,18,12,0)');
+    g.addColorStop(0, 'rgba(16,11,7,0.7)');
+    g.addColorStop(0.54, 'rgba(16,11,7,0.36)');
+    g.addColorStop(1, 'rgba(16,11,7,0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, 128, 128);
     lib.shadowBlob = finalizeCanvasTex(canvas, 1, 1, true, true);
   }
 
-  // Contact-shadow strip for wall/curb bases (darkest at x=0, fading softly outward to x=128)
+  // Contact-shadow strip for wall/curb bases (deep dark AO along wall edge fading outward)
   {
     const { canvas, ctx } = makeCanvas(128, 32);
     const g = ctx.createLinearGradient(0, 0, 128, 0);
-    g.addColorStop(0, 'rgba(30,20,12,0.46)');
-    g.addColorStop(0.35, 'rgba(30,20,12,0.2)');
-    g.addColorStop(1, 'rgba(30,20,12,0)');
+    g.addColorStop(0, 'rgba(16,10,6,0.68)');
+    g.addColorStop(0.32, 'rgba(16,10,6,0.34)');
+    g.addColorStop(0.7, 'rgba(16,10,6,0.1)');
+    g.addColorStop(1, 'rgba(16,10,6,0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, 128, 32);
     lib.wallContactAO = finalizeCanvasTex(canvas, 1, 1, true, true);
   }
 
-  // Grounded contact-shadow AO rectangle under stationary/parked trains
+  // Grounded contact-shadow AO rectangle under stationary & moving trains
   {
     const { canvas, ctx } = makeCanvas(128, 256);
     const g = ctx.createRadialGradient(64, 128, 16, 64, 128, 64);
-    g.addColorStop(0, 'rgba(18,12,8,0.62)');
-    g.addColorStop(0.62, 'rgba(18,12,8,0.34)');
-    g.addColorStop(1, 'rgba(18,12,8,0)');
+    g.addColorStop(0, 'rgba(12,8,5,0.78)');
+    g.addColorStop(0.62, 'rgba(12,8,5,0.46)');
+    g.addColorStop(1, 'rgba(12,8,5,0)');
     ctx.save();
     ctx.scale(1, 2);
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, 128, 128);
     ctx.restore();
     lib.trainContactAO = finalizeCanvasTex(canvas, 1, 1, true, true);
+  }
+
+  // Grounded soft oval contact shadow underneath low & high track barriers
+  {
+    const { canvas, ctx } = makeCanvas(256, 128);
+    ctx.save();
+    ctx.scale(2, 1);
+    const g = ctx.createRadialGradient(64, 64, 10, 64, 64, 62);
+    g.addColorStop(0, 'rgba(14,9,6,0.72)');
+    g.addColorStop(0.55, 'rgba(14,9,6,0.38)');
+    g.addColorStop(1, 'rgba(14,9,6,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 128, 128);
+    ctx.restore();
+    lib.barrierContactAO = finalizeCanvasTex(canvas, 1, 1, true, true);
   }
 
   return lib;

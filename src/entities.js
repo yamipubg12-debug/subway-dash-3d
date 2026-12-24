@@ -559,6 +559,7 @@ export class RunnerEntity {
 
     const {
       isPlaying,
+      isCrashed = false,
       speed,
       isGrounded,
       isRolling,
@@ -601,6 +602,15 @@ export class RunnerEntity {
 
     // Rigged GLB Character Animation Branch (Run / Jump / Roll / Stumble / Idle cross-fades)
     if (this.useGLB && this.animator) {
+      if (isCrashed) {
+        this.rig.position.set(0, -0.05, 0);
+        this.rig.scale.set(1, 1, 1);
+        this.rig.rotation.set(-0.24, 0, Math.sin(this.animTime * 18) * 0.05);
+        this.animator.play('stumble', 0.08, 0.75);
+        this.animator.update(dt);
+        return;
+      }
+
       if (!isPlaying) {
         this.rig.position.set(0, 0, 0);
         this.rig.scale.set(1, 1, 1);
@@ -673,6 +683,24 @@ export class RunnerEntity {
     }
 
     // --- Pixar Sculpted Multi-Jointed Biomechanical Animation ---
+    if (isCrashed) {
+      // Dramatic backward recoil pose facing the impact so Jake never clips into barriers or snaps to Menu idle
+      const wobble = Math.sin(this.animTime * 18) * 0.05;
+      this.rig.rotation.set(-0.34, 0, wobble);
+      this.rig.position.y = 0.78;
+      this.rig.scale.set(1, 1, 1);
+      this.leftArm.rotation.set(-1.35, 0, 0.52);
+      this.leftElbow.rotation.x = -0.55;
+      this.rightArm.rotation.set(-1.22, 0, -0.52);
+      this.rightElbow.rotation.x = -0.55;
+      this.leftLeg.rotation.set(-0.48, 0, 0);
+      this.leftKnee.rotation.x = 0.82;
+      this.rightLeg.rotation.set(0.26, 0, 0);
+      this.rightKnee.rotation.x = 0.5;
+      if (this.headGroup) this.headGroup.rotation.set(-0.22, 0, 0.08 + wobble);
+      return;
+    }
+
     if (!isPlaying) {
       const t = this.animTime * 3.8;
       this.rig.rotation.set(0, Math.PI + Math.sin(t * 0.45) * 0.22, 0);
@@ -789,7 +817,7 @@ export class ChaserEntity {
     this.group = new THREE.Group();
     this.phase = 0;
     this.animTime = 0;
-    this.distanceBehind = 3.2;
+    this.distanceBehind = 4.2;
 
     this.guardAnimator = null;
     this.dogAnimator = null;
@@ -803,13 +831,14 @@ export class ChaserEntity {
       })
     );
 
-    const gShadow = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 1.7), shadowMat);
-    gShadow.rotation.x = -Math.PI / 2;
-    gShadow.position.y = 0.035;
-    this.group.add(gShadow);
+    this.guardShadow = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 1.7), shadowMat);
+    this.guardShadow.rotation.x = -Math.PI / 2;
+    this.guardShadow.position.set(-1.42, 0.035, 0.15);
+    this.group.add(this.guardShadow);
 
     // --- Inspector Guard (Rigged GLB if provided, else sculpted Pixar Mustache Inspector) ---
     this.guard = new THREE.Group();
+    this.guard.position.set(-1.42, 0, 0.15);
     const guardGltf = this.models?.guard || null;
     const preparedGuard = guardGltf
       ? prepareRiggedGLB(guardGltf, { targetHeight: 2.08, yawOffset: Math.PI, castShadow: true, receiveShadow: true })
@@ -951,12 +980,12 @@ export class ChaserEntity {
 
     // --- Bulldog (Rigged GLB if provided, else sculpted Pixar Bulldog) ---
     this.dog = new THREE.Group();
-    this.dog.position.set(1.16, 0, 0.25);
+    this.dog.position.set(1.42, 0, -0.2);
 
-    const dShadow = new THREE.Mesh(new THREE.PlaneGeometry(1.25, 1.4), shadowMat);
-    dShadow.rotation.x = -Math.PI / 2;
-    dShadow.position.set(1.16, 0.035, 0.25);
-    this.group.add(dShadow);
+    this.dogShadow = new THREE.Mesh(new THREE.PlaneGeometry(1.25, 1.4), shadowMat);
+    this.dogShadow.rotation.x = -Math.PI / 2;
+    this.dogShadow.position.set(1.42, 0.035, -0.2);
+    this.group.add(this.dogShadow);
 
     const dogGltf = this.models?.bulldog || null;
     const preparedDog = dogGltf
@@ -1069,6 +1098,24 @@ export class ChaserEntity {
     this.group.position.x = THREE.MathUtils.lerp(this.group.position.x, playerX, Math.min(1, dt * 6));
     this.group.position.y = THREE.MathUtils.lerp(this.group.position.y, Math.min(playerY, 0.05), Math.min(1, dt * 8));
     this.group.position.z = this.distanceBehind;
+
+    // Smart lane-aware lateral flanking: Guard & Bulldog stay to the sides and NEVER cover Jake from camera view
+    let guardLocalX = -1.45;
+    let dogLocalX = 1.45;
+    if (playerX < -1.8) {
+      // Jake is in left lane -> both chasers flank cleanly to his right (away from left retaining wall)
+      guardLocalX = 1.6;
+      dogLocalX = 2.85;
+    } else if (playerX > 1.8) {
+      // Jake is in right lane -> both chasers flank cleanly to his left (away from right retaining wall)
+      guardLocalX = -1.6;
+      dogLocalX = -2.85;
+    }
+    const flankLerp = Math.min(1, dt * 7);
+    this.guard.position.x = THREE.MathUtils.lerp(this.guard.position.x, guardLocalX, flankLerp);
+    this.guardShadow.position.x = this.guard.position.x;
+    this.dog.position.x = THREE.MathUtils.lerp(this.dog.position.x, dogLocalX, flankLerp);
+    this.dogShadow.position.x = this.dog.position.x;
 
     this.group.visible = this.distanceBehind < 12.5;
     if (!this.group.visible) return;
@@ -1264,12 +1311,24 @@ function getTextureAssets(textures) {
     })
   );
 
-  const trainContactAOGeo = new THREE.PlaneGeometry(W + 0.85, L + 1.1, 1, 8);
+  const trainContactAOGeo = new THREE.PlaneGeometry(W + 1.0, L + 1.25, 1, 8);
   const trainContactAOMat = applyCurvedWorld(
     new THREE.MeshBasicMaterial({
       map: textures.trainContactAO || null,
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.92,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    })
+  );
+
+  const barrierContactAOGeo = new THREE.PlaneGeometry(3.2, 1.45, 1, 2);
+  const barrierContactAOMat = applyCurvedWorld(
+    new THREE.MeshBasicMaterial({
+      map: textures.barrierContactAO || textures.shadowBlob || null,
+      transparent: true,
+      opacity: 0.88,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -1,
@@ -1416,6 +1475,8 @@ function getTextureAssets(textures) {
     roofMat,
     trainContactAOGeo,
     trainContactAOMat,
+    barrierContactAOGeo,
+    barrierContactAOMat,
     bottomMat,
     bogieMat,
     wheelMat,
@@ -1613,6 +1674,12 @@ export function createLowBarrierMesh(textures) {
   const A = getTextureAssets(textures);
   const group = new THREE.Group();
 
+  const contactShadow = new THREE.Mesh(A.barrierContactAOGeo, A.barrierContactAOMat);
+  contactShadow.rotation.x = -Math.PI / 2;
+  contactShadow.position.y = 0.028;
+  contactShadow.renderOrder = 1;
+  group.add(contactShadow);
+
   for (const sx of [-1.05, 1.05]) {
     const legF = new THREE.Mesh(A.lowLegGeo, A.barrierPostMat);
     legF.position.set(sx, 0.62, 0.14);
@@ -1644,6 +1711,13 @@ export function createLowBarrierMesh(textures) {
 export function createHighBarrierMesh(textures) {
   const A = getTextureAssets(textures);
   const group = new THREE.Group();
+
+  const contactShadow = new THREE.Mesh(A.barrierContactAOGeo, A.barrierContactAOMat);
+  contactShadow.rotation.x = -Math.PI / 2;
+  contactShadow.position.y = 0.028;
+  contactShadow.scale.set(1.06, 1.05, 1);
+  contactShadow.renderOrder = 1;
+  group.add(contactShadow);
 
   for (const sx of [-1.22, 1.22]) {
     const post = new THREE.Mesh(A.highPostGeo, A.barrierPostMat);

@@ -27,6 +27,7 @@ export class SubwayGame {
     this.playerX = LANES[1];
     this.playerXVel = 0;
     this.playerY = 0;
+    this.playerZ = 0;
     this.velY = 0;
     this.groundY = 0;
     this.isGrounded = true;
@@ -38,10 +39,15 @@ export class SubwayGame {
     this.invulnTimer = 0;
     this._onRamp = false;
 
+    // Crash recoil & delayed modal state (prevents barrier clipping before CAUGHT modal)
+    this.crashRecoilTargetZ = 0;
+    this.crashRecoilTimer = 0;
+    this.pendingGameOverPayload = null;
+
     // Chaser / Stumble state
     this.stumbleWindowTimer = 0;
     this.introChaseTimer = 0;
-    this.chaserTargetDist = 2.8;
+    this.chaserTargetDist = 4.2;
 
     // Active Power-ups (remaining seconds)
     this.powerups = {
@@ -118,6 +124,7 @@ export class SubwayGame {
     this.playerX = LANES[1];
     this.playerXVel = 0;
     this.playerY = 0;
+    this.playerZ = 0;
     this.velY = 0;
     this.groundY = 0;
     this.isGrounded = true;
@@ -128,6 +135,10 @@ export class SubwayGame {
     this.queuedRoll = 0;
     this.invulnTimer = 0;
     this._onRamp = false;
+
+    this.crashRecoilTargetZ = 0;
+    this.crashRecoilTimer = 0;
+    this.pendingGameOverPayload = null;
 
     this.stumbleWindowTimer = 0;
     this.introChaseTimer = 0;
@@ -161,11 +172,15 @@ export class SubwayGame {
     this.score = 0;
     this.runCoins = 0;
 
-    // Inspector starts close at run start then falls back after 3.2s of active play
+    // Inspector & Bulldog start flanking further back so they NEVER cover Jake from the camera view
     this.introChaseTimer = 3.2;
-    this.chaser.distanceBehind = 2.4;
-    this.chaser.group.position.set(0, 0, 2.4);
-    this.chaserTargetDist = 2.4;
+    this.chaser.distanceBehind = 4.2;
+    this.chaser.group.position.set(0, 0, 4.2);
+    this.chaser.guard.position.x = -1.45;
+    this.chaser.guardShadow.position.x = -1.45;
+    this.chaser.dog.position.x = 1.45;
+    this.chaser.dogShadow.position.x = 1.45;
+    this.chaserTargetDist = 4.2;
 
     this.spawner.reset();
     this.particles.clear();
@@ -206,9 +221,13 @@ export class SubwayGame {
     this.particles.clear();
     this.world.resetCycle();
     this.runner.group.position.set(0, 0, 0);
-    this.chaser.distanceBehind = 3.2;
-    this.chaser.group.position.set(-1.1, 0, 3.2);
-    this.chaserTargetDist = 2.8;
+    this.chaser.distanceBehind = 4.2;
+    this.chaser.group.position.set(0, 0, 4.2);
+    this.chaser.guard.position.x = -1.45;
+    this.chaser.guardShadow.position.x = -1.45;
+    this.chaser.dog.position.x = 1.45;
+    this.chaser.dogShadow.position.x = 1.45;
+    this.chaserTargetDist = 4.2;
     this.ui.hideCountdown();
     this.ui.showMenu();
   }
@@ -324,7 +343,7 @@ export class SubwayGame {
         else if (this.state === 'PAUSED') this.resumeWithCountdown();
         return;
       }
-      if ((this.state === 'MENU' || this.state === 'GAMEOVER') && (e.code === 'Space' || e.code === 'Enter')) {
+      if ((this.state === 'MENU' || (this.state === 'GAMEOVER' && !this.pendingGameOverPayload)) && (e.code === 'Space' || e.code === 'Enter')) {
         if (!this.ui.isShopOpen()) {
           e.preventDefault();
           this.startRun();
@@ -488,10 +507,26 @@ export class SubwayGame {
       this._updateGameplay(dt);
     } else {
       const isGameOver = this.state === 'GAMEOVER';
-      // Idle animated world in Menu / GameOver
-      this.world.update(dt, 0, this.runner.group.position, false, false);
+      if (isGameOver) {
+        // Smooth snap-back recoil so Jake cleanly separates in front of the barrier before CAUGHT modal
+        this.playerZ = THREE.MathUtils.lerp(this.playerZ, this.crashRecoilTargetZ, 1 - Math.exp(-16 * dt));
+        this.runner.group.position.set(this.playerX, this.playerY, this.playerZ);
+
+        if (this.pendingGameOverPayload) {
+          this.crashRecoilTimer -= dt;
+          if (this.crashRecoilTimer <= 0) {
+            const payload = this.pendingGameOverPayload;
+            this.pendingGameOverPayload = null;
+            this.ui.showGameOver(payload);
+          }
+        }
+      }
+
+      // Idle animated world in Menu / Crash-recoil framed world in GameOver
+      this.world.update(dt, 0, this.runner.group.position, false, false, this.distance, isGameOver);
       this.runner.updateAnimation(dt, {
         isPlaying: false,
+        isCrashed: isGameOver,
         speed: 0,
         isGrounded: true,
         isRolling: false,
@@ -506,7 +541,7 @@ export class SubwayGame {
       if (isGameOver) {
         this.chaser.update(dt, this.playerX, this.playerY, this.chaserTargetDist, 0, false);
       } else {
-        this.chaser.update(dt, -1.1, 0, 2.8, 0, false);
+        this.chaser.update(dt, 0, 0, 4.2, 0, false);
       }
       this.particles.update(dt);
     }
@@ -562,7 +597,7 @@ export class SubwayGame {
 
     if (this.stumbleWindowTimer > 0) {
       this.stumbleWindowTimer = Math.max(0, this.stumbleWindowTimer - dt);
-      this.chaserTargetDist = 2.15;
+      this.chaserTargetDist = 3.6;
       if (this.stumbleWindowTimer === 0 && this.introChaseTimer <= 0) {
         this.chaserTargetDist = 11.5;
       }
@@ -848,7 +883,7 @@ export class SubwayGame {
           this._handleStumble(true, safeLane);
           return;
         }
-        this._handleCrash('You slammed straight into a subway train!');
+        this._handleCrash('You slammed straight into a subway train!', o);
         return;
       }
 
@@ -859,7 +894,7 @@ export class SubwayGame {
           this._handleStumble(false);
           return;
         }
-        this._handleCrash('You tripped over a track barrier!');
+        this._handleCrash('You tripped over a track barrier!', o);
         return;
       }
 
@@ -870,7 +905,7 @@ export class SubwayGame {
           this._handleStumble(true, safeLane);
           return;
         }
-        this._handleCrash('You ran into an overhead signal barrier!');
+        this._handleCrash('You ran into an overhead signal barrier!', o);
         return;
       }
     }
@@ -897,7 +932,7 @@ export class SubwayGame {
     this.stumbleWindowTimer = PHYSICS.stumbleWindow;
     this.invulnTimer = 0.55;
     this.runner.stumbleTimer = 0.55;
-    this.chaserTargetDist = 2.15;
+    this.chaserTargetDist = 3.6;
     this.audio.playStumble();
     this.world.triggerShake(0.45, 0.32);
     this.ui.flashScreen('hit');
@@ -920,7 +955,7 @@ export class SubwayGame {
     this.ui.updateHoverboardButton(this.save.data.hoverboardCount, false);
   }
 
-  _handleCrash(reason) {
+  _handleCrash(reason, hitObstacle = null) {
     if (this.powerups.hoverboard > 0) {
       this._triggerHoverboardShield();
       return;
@@ -928,22 +963,34 @@ export class SubwayGame {
 
     this.state = 'GAMEOVER';
     this.introChaseTimer = 0;
+    this.isRolling = false;
     this.audio.stopMusic();
     this.audio.playCrash();
     this.world.triggerShake(0.85, 0.45);
     this.ui.flashScreen('hit');
+
+    // Snap-back recoil clearance in front of the obstacle so Jake NEVER clips inside barriers or train fronts
+    const safeRecoilZ = hitObstacle
+      ? THREE.MathUtils.clamp(hitObstacle.z + hitObstacle.halfLen + 0.82, 0.9, 1.95)
+      : 0.85;
+    this.playerZ = Math.max(0.55, safeRecoilZ * 0.62);
+    this.crashRecoilTargetZ = safeRecoilZ;
+    this.crashRecoilTimer = 0.34;
+    this.runner.group.position.set(this.playerX, this.playerY, this.playerZ);
+
     this.particles.burst(this.runner.group.position, 0xff4f38, 16, 9);
-    this.chaserTargetDist = 1.45;
+    // Keep Guard & Bulldog visibly flanking behind Jake during the crash recoil
+    this.chaserTargetDist = safeRecoilZ + 2.55;
 
     const finalScore = Math.floor(this.score);
     const isNewBest = this.save.recordRun(finalScore, this.runCoins);
-    this.ui.showGameOver({
+    this.pendingGameOverPayload = {
       score: finalScore,
       best: this.save.data.highScore,
       runCoins: this.runCoins,
       bankCoins: this.save.data.coins,
       isNewBest,
       reason,
-    });
+    };
   }
 }
