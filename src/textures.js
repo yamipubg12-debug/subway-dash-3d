@@ -1,5 +1,11 @@
 import * as THREE from 'three';
 
+const IS_MOBILE =
+  typeof navigator !== 'undefined' &&
+  (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '') || (navigator.maxTouchPoints || 0) > 1);
+
+const TEX_ANISOTROPY = IS_MOBILE ? 1 : 4;
+
 function makeCanvas(w, h) {
   const canvas = document.createElement('canvas');
   canvas.width = w;
@@ -24,7 +30,7 @@ function finalizeCanvasTex(canvas, repeatX = 1, repeatY = 1, isSRGB = true, clam
   tex.wrapS = clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
   tex.wrapT = clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
-  tex.anisotropy = 8;
+  tex.anisotropy = TEX_ANISOTROPY;
   return tex;
 }
 
@@ -34,11 +40,59 @@ function loadStudioTexture(loader, path, { repeatX = 1, repeatY = 1, clamp = fal
   tex.wrapS = clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
   tex.wrapT = clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
-  tex.anisotropy = 8;
+  tex.anisotropy = TEX_ANISOTROPY;
   tex.generateMipmaps = true;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
   return tex;
+}
+
+/**
+ * Converts a grayscale heightmap canvas into a seamless tangent-space RGB normal map
+ * using a wrapping 3x3 Sobel filter so sunlight catches brick, facade, wood, and gravel depth.
+ */
+function buildNormalMapFromHeight(heightCanvas, strength = 2.2, repeatX = 1, repeatY = 1) {
+  const w = heightCanvas.width;
+  const h = heightCanvas.height;
+  const srcCtx = heightCanvas.getContext('2d');
+  const src = srcCtx.getImageData(0, 0, w, h).data;
+
+  const { canvas: outCanvas, ctx: outCtx } = makeCanvas(w, h);
+  const outImg = outCtx.createImageData(w, h);
+  const dst = outImg.data;
+
+  const sample = (x, y) => {
+    const wx = ((x % w) + w) % w;
+    const wy = ((y % h) + h) % h;
+    return src[(wy * w + wx) * 4] / 255;
+  };
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const tl = sample(x - 1, y - 1);
+      const t = sample(x, y - 1);
+      const tr = sample(x + 1, y - 1);
+      const l = sample(x - 1, y);
+      const r = sample(x + 1, y);
+      const bl = sample(x - 1, y + 1);
+      const b = sample(x, y + 1);
+      const br = sample(x + 1, y + 1);
+
+      const dx = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
+      const dy = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
+      const dz = 1.0;
+      const invLen = 1 / Math.hypot(dx, dy, dz);
+
+      const idx = (y * w + x) * 4;
+      dst[idx] = Math.round((-dx * invLen * 0.5 + 0.5) * 255);
+      dst[idx + 1] = Math.round((-dy * invLen * 0.5 + 0.5) * 255);
+      dst[idx + 2] = Math.round((dz * invLen * 0.5 + 0.5) * 255);
+      dst[idx + 3] = 255;
+    }
+  }
+
+  outCtx.putImageData(outImg, 0, 0);
+  return finalizeCanvasTex(outCanvas, repeatX, repeatY, false);
 }
 
 function drawGrimeGradient(ctx, w, h, fromY, toY, maxAlpha = 0.25, color = '18,16,14') {
@@ -64,9 +118,8 @@ function drawStar(ctx, cx, cy, spikes, outerR, innerR) {
 }
 
 /**
- * Builds the studio-art Texture Library directly matching the user's
- * Nano Banana concept art: warm terracotta/yellow/teal facades, sunny sandy track,
- * graffiti brick walls, star coins, striped shop awnings, and Pixar-style character faces.
+ * Builds the studio-art & PBR Texture Library (all textures <= 1024x1024,
+ * mobile anisotropy optimized, with procedural Sobel normal maps and roughness maps).
  */
 export function createTextureLibrary(loadingManager = undefined) {
   const loader = new THREE.TextureLoader(loadingManager);
@@ -74,7 +127,7 @@ export function createTextureLibrary(loadingManager = undefined) {
   const rand = mulberry32(42077);
 
   // =========================================================================
-  // 1. STUDIO HAND-PAINTED TRACK LANE & WARM GOLDEN SAND BALLAST SHOULDER
+  // 1. STUDIO TRACK LANE + PROCEDURAL BALLAST NORMAL/ROUGHNESS MAPS (512x512)
   // =========================================================================
   lib.trackLane = loadStudioTexture(loader, './textures/track_lane.jpg', {
     repeatX: 1,
@@ -84,10 +137,21 @@ export function createTextureLibrary(loadingManager = undefined) {
   {
     const W = 512;
     const H = 512;
-    const { canvas, ctx } = makeCanvas(W, H);
+    const diff = makeCanvas(W, H);
+    const height = makeCanvas(W, H);
+    const rough = makeCanvas(W, H);
+    const ctx = diff.ctx;
+    const hctx = height.ctx;
+    const rctx = rough.ctx;
+
     ctx.fillStyle = '#cf9e64';
     ctx.fillRect(0, 0, W, H);
-    for (let i = 0; i < 3800; i++) {
+    hctx.fillStyle = '#606060';
+    hctx.fillRect(0, 0, W, H);
+    rctx.fillStyle = '#ececec'; // ~0.92 matte gravel roughness
+    rctx.fillRect(0, 0, W, H);
+
+    for (let i = 0; i < 3400; i++) {
       const x = rand() * W;
       const y = rand() * H;
       const sw = 4 + rand() * 10;
@@ -98,14 +162,74 @@ export function createTextureLibrary(loadingManager = undefined) {
       ctx.strokeStyle = 'rgba(92,58,28,0.28)';
       ctx.lineWidth = 1;
       ctx.strokeRect(x, y, sw, sh);
+
+      const hv = 115 + Math.floor(rand() * 115);
+      hctx.fillStyle = `rgb(${hv},${hv},${hv})`;
+      hctx.fillRect(x, y, sw, sh);
+
+      const rv = 225 + Math.floor(rand() * 24);
+      rctx.fillStyle = `rgb(${rv},${rv},${rv})`;
+      rctx.fillRect(x, y, sw, sh);
     }
-    lib.ballastShoulder = finalizeCanvasTex(canvas, 1, 10, true);
+
+    lib.ballastShoulder = finalizeCanvasTex(diff.canvas, 1, 10, true);
+    lib.ballastNormal = buildNormalMapFromHeight(height.canvas, 2.4, 1, 10);
+    lib.ballastRoughness = finalizeCanvasTex(rough.canvas, 1, 10, false);
+    lib.trackNormal = buildNormalMapFromHeight(height.canvas, 1.8, 1, 11);
+    lib.trackRoughness = finalizeCanvasTex(rough.canvas, 1, 11, false);
   }
 
   // =========================================================================
-  // 2. STUDIO HAND-PAINTED GRAFFITI SUBWAY TRAINS (4 Vibrant Liveries)
+  // 1B. INSTANCED 3D WOODEN SLEEPER TEXTURES (512x256 diffuse + normal + rough)
+  // =========================================================================
+  {
+    const W = 512;
+    const H = 256;
+    const diff = makeCanvas(W, H);
+    const height = makeCanvas(W, H);
+    const rough = makeCanvas(W, H);
+    const ctx = diff.ctx;
+    const hctx = height.ctx;
+    const rctx = rough.ctx;
+
+    ctx.fillStyle = '#735138';
+    ctx.fillRect(0, 0, W, H);
+    hctx.fillStyle = '#909090';
+    hctx.fillRect(0, 0, W, H);
+    rctx.fillStyle = '#e8e8e8'; // ~0.91 matte timber
+    rctx.fillRect(0, 0, W, H);
+
+    // Stylized hand-painted wood planks & grain streaks
+    for (let i = 0; i < 160; i++) {
+      const gy = rand() * H;
+      const gh = 2 + rand() * 8;
+      ctx.fillStyle = rand() > 0.45 ? 'rgba(54,34,20,0.34)' : 'rgba(155,118,86,0.22)';
+      ctx.fillRect(0, gy, W, gh);
+      const hv = rand() > 0.5 ? 165 : 105;
+      hctx.fillStyle = `rgb(${hv},${hv},${hv})`;
+      hctx.fillRect(0, gy, W, gh);
+    }
+    // Beveled edges
+    ctx.fillStyle = 'rgba(255,232,205,0.16)';
+    ctx.fillRect(0, 0, W, 14);
+    ctx.fillStyle = 'rgba(30,18,10,0.36)';
+    ctx.fillRect(0, H - 18, W, 18);
+
+    lib.sleeper = finalizeCanvasTex(diff.canvas, 1, 1, true);
+    lib.sleeperNormal = buildNormalMapFromHeight(height.canvas, 2.2, 1, 1);
+    lib.sleeperRoughness = finalizeCanvasTex(rough.canvas, 1, 1, false);
+  }
+
+  lib.track3Lane = loadStudioTexture(loader, './textures/track_3lane_user.jpg', {
+    repeatX: 1,
+    repeatY: 3.5,
+  });
+
+  // =========================================================================
+  // 2. STUDIO HAND-PAINTED GRAFFITI SUBWAY TRAINS (5 Vibrant Liveries)
   // =========================================================================
   lib.trainSides = [
+    loadStudioTexture(loader, './textures/train_side_teal.jpg', { clamp: true }),
     loadStudioTexture(loader, './textures/train_side_blue.jpg', { clamp: true }),
     loadStudioTexture(loader, './textures/train_side_red.jpg', { clamp: true }),
     loadStudioTexture(loader, './textures/train_side_green.jpg', { clamp: true }),
@@ -113,6 +237,7 @@ export function createTextureLibrary(loadingManager = undefined) {
   ];
 
   lib.trainFronts = [
+    loadStudioTexture(loader, './textures/train_front_teal.jpg', { clamp: true }),
     loadStudioTexture(loader, './textures/train_front_blue.jpg', { clamp: true }),
     loadStudioTexture(loader, './textures/train_front_red.jpg', { clamp: true }),
     loadStudioTexture(loader, './textures/train_front_green.jpg', { clamp: true }),
@@ -167,30 +292,30 @@ export function createTextureLibrary(loadingManager = undefined) {
   }
 
   // =========================================================================
-  // 3. STYLIZED TRAIN ROOF (Bright Silver-Blue + Grip Catwalk)
+  // 3. STYLIZED TRAIN ROOF (512x1024 <= 1024px)
   // =========================================================================
   {
     const W = 512;
     const H = 1024;
     const diff = makeCanvas(W, H);
-    const bump = makeCanvas(W, H);
+    const height = makeCanvas(W, H);
     const ctx = diff.ctx;
-    const bctx = bump.ctx;
+    const hctx = height.ctx;
 
     ctx.fillStyle = '#d8e3ef';
     ctx.fillRect(0, 0, W, H);
-    bctx.fillStyle = '#888888';
-    bctx.fillRect(0, 0, W, H);
+    hctx.fillStyle = '#888888';
+    hctx.fillRect(0, 0, W, H);
 
     for (let x = 28; x < W - 28; x += 26) {
       ctx.fillStyle = '#eef4fa';
       ctx.fillRect(x, 0, 10, H);
       ctx.fillStyle = '#a3b5c8';
       ctx.fillRect(x + 10, 0, 7, H);
-      bctx.fillStyle = '#d8d8d8';
-      bctx.fillRect(x, 0, 10, H);
-      bctx.fillStyle = '#484848';
-      bctx.fillRect(x + 10, 0, 7, H);
+      hctx.fillStyle = '#d8d8d8';
+      hctx.fillRect(x, 0, 10, H);
+      hctx.fillStyle = '#484848';
+      hctx.fillRect(x + 10, 0, 7, H);
     }
 
     ctx.fillStyle = '#627386';
@@ -210,12 +335,12 @@ export function createTextureLibrary(loadingManager = undefined) {
     for (let y = 128; y < H; y += 128) {
       ctx.fillStyle = 'rgba(30,41,59,0.42)';
       ctx.fillRect(0, y, W, 4);
-      bctx.fillStyle = '#383838';
-      bctx.fillRect(0, y, W, 4);
+      hctx.fillStyle = '#383838';
+      hctx.fillRect(0, y, W, 4);
     }
 
     lib.trainRoof = finalizeCanvasTex(diff.canvas, 1, 1, true);
-    lib.trainRoofBump = finalizeCanvasTex(bump.canvas, 1, 1, false);
+    lib.trainRoofNormal = buildNormalMapFromHeight(height.canvas, 1.8, 1, 1);
   }
 
   // =========================================================================
@@ -225,20 +350,20 @@ export function createTextureLibrary(loadingManager = undefined) {
     const W = 512;
     const H = 512;
     const diff = makeCanvas(W, H);
-    const bump = makeCanvas(W, H);
+    const height = makeCanvas(W, H);
     const ctx = diff.ctx;
-    const bctx = bump.ctx;
+    const hctx = height.ctx;
 
     ctx.fillStyle = '#3e5064';
     ctx.fillRect(0, 0, W, H);
-    bctx.fillStyle = '#787878';
-    bctx.fillRect(0, 0, W, H);
+    hctx.fillStyle = '#787878';
+    hctx.fillRect(0, 0, W, H);
 
     for (let y = 12; y < H; y += 24) {
       ctx.fillStyle = 'rgba(255,255,255,0.08)';
       ctx.fillRect(48, y, W - 96, 8);
-      bctx.fillStyle = '#c8c8c8';
-      bctx.fillRect(48, y, W - 96, 8);
+      hctx.fillStyle = '#d4d4d4';
+      hctx.fillRect(48, y, W - 96, 8);
     }
 
     ctx.fillStyle = '#ff7a18';
@@ -267,7 +392,7 @@ export function createTextureLibrary(loadingManager = undefined) {
     }
 
     lib.ramp = finalizeCanvasTex(diff.canvas, 1, 1, true);
-    lib.rampBump = finalizeCanvasTex(bump.canvas, 1, 1, false);
+    lib.rampNormal = buildNormalMapFromHeight(height.canvas, 2.0, 1, 1);
   }
 
   // =========================================================================
@@ -318,20 +443,111 @@ export function createTextureLibrary(loadingManager = undefined) {
   }
 
   // =========================================================================
-  // 6. STUDIO HAND-PAINTED GRAFFITI BRICK RETAINING WALL
+  // 6. GRAFFITI BRICK RETAINING WALL + PROCEDURAL BRICK NORMAL & ROUGHNESS MAPS
   // =========================================================================
   lib.wall = loadStudioTexture(loader, './textures/brick_graffiti.jpg', {
     repeatX: 2,
     repeatY: 1,
   });
 
+  {
+    const W = 512;
+    const H = 256;
+    const height = makeCanvas(W, H);
+    const rough = makeCanvas(W, H);
+    const hctx = height.ctx;
+    const rctx = rough.ctx;
+
+    // Deep recessed mortar + matte 0.95 roughness
+    hctx.fillStyle = '#303030';
+    hctx.fillRect(0, 0, W, H);
+    rctx.fillStyle = '#f2f2f2';
+    rctx.fillRect(0, 0, W, H);
+
+    // Top coping stone cap
+    hctx.fillStyle = '#dcdcdc';
+    hctx.fillRect(0, 0, W, 28);
+    hctx.fillStyle = '#3a3a3a';
+    hctx.fillRect(0, 28, W, 4);
+
+    // Staggered brick relief
+    const rows = 10;
+    const bh = (H - 32) / rows;
+    const bw = 48;
+    for (let r = 0; r < rows; r++) {
+      const y = 32 + r * bh;
+      const off = (r % 2) * (bw * 0.5);
+      for (let x = -bw; x < W + bw; x += bw) {
+        const hv = 165 + Math.floor(rand() * 55);
+        hctx.fillStyle = `rgb(${hv},${hv},${hv})`;
+        hctx.fillRect(x + off + 3, y + 2.5, bw - 6, bh - 5);
+        const rv = 224 + Math.floor(rand() * 22); // 0.88–0.96 matte brick
+        rctx.fillStyle = `rgb(${rv},${rv},${rv})`;
+        rctx.fillRect(x + off + 3, y + 2.5, bw - 6, bh - 5);
+      }
+    }
+
+    lib.wallNormal = buildNormalMapFromHeight(height.canvas, 2.5, 2, 1);
+    lib.wallRoughness = finalizeCanvasTex(rough.canvas, 2, 1, false);
+  }
+
   // =========================================================================
-  // 7. USER'S NANO BANANA CITY FACADES (Warm Terracotta/Yellow + Teal + Loft!)
+  // 7. USER'S NANO BANANA CITY FACADES + PROCEDURAL FACADE NORMAL & ROUGHNESS
   // =========================================================================
   const facadeWarm = loadStudioTexture(loader, './textures/facade_user_warm.jpg', { repeatX: 1, repeatY: 1 });
   const facadeTeal = loadStudioTexture(loader, './textures/facade_user_teal.jpg', { repeatX: 1, repeatY: 1 });
   const facadeGold = loadStudioTexture(loader, './textures/facade_user_gold.jpg', { repeatX: 1, repeatY: 1 });
   const facadeBlue = loadStudioTexture(loader, './textures/city_facade_2.jpg', { repeatX: 1, repeatY: 1 });
+
+  // Procedural 256x512 facade relief (stone cornices, quoins, recessed window panes)
+  {
+    const W = 256;
+    const H = 512;
+    const height = makeCanvas(W, H);
+    const rough = makeCanvas(W, H);
+    const hctx = height.ctx;
+    const rctx = rough.ctx;
+
+    hctx.fillStyle = '#a8a8a8';
+    hctx.fillRect(0, 0, W, H);
+    rctx.fillStyle = '#eaeaea'; // Matte stucco/brick (~0.92)
+    rctx.fillRect(0, 0, W, H);
+
+    // Subtle masonry micro-grain
+    for (let i = 0; i < 1200; i++) {
+      const hv = 152 + Math.floor(rand() * 34);
+      hctx.fillStyle = `rgb(${hv},${hv},${hv})`;
+      hctx.fillRect(rand() * W, rand() * H, 6 + rand() * 14, 3 + rand() * 6);
+    }
+
+    const cols = 3;
+    const rows = 5;
+    const cw = W / cols;
+    const ch = H / rows;
+    for (let row = 0; row < rows; row++) {
+      const y = row * ch;
+      // Raised stone cornice belt between stories
+      hctx.fillStyle = '#ececec';
+      hctx.fillRect(0, y, W, 11);
+      hctx.fillStyle = '#585858';
+      hctx.fillRect(0, y + 11, W, 4);
+
+      for (let col = 0; col < cols; col++) {
+        const x = col * cw;
+        // Raised window frame + sill
+        hctx.fillStyle = '#d8d8d8';
+        hctx.fillRect(x + 12, y + 19, cw - 24, ch - 34);
+        // Recessed window glass pane (smoother roughness to catch sunlight!)
+        hctx.fillStyle = '#484848';
+        hctx.fillRect(x + 18, y + 25, cw - 36, ch - 46);
+        rctx.fillStyle = '#686868'; // Semi-gloss window reflection
+        rctx.fillRect(x + 18, y + 25, cw - 36, ch - 46);
+      }
+    }
+
+    lib.facadeNormal = buildNormalMapFromHeight(height.canvas, 2.0, 1, 1);
+    lib.facadeRoughness = finalizeCanvasTex(rough.canvas, 1, 1, false);
+  }
 
   const makeFacadeEmissive = (seedOffset) => {
     const r = mulberry32(9900 + seedOffset);
@@ -378,7 +594,6 @@ export function createTextureLibrary(loadingManager = undefined) {
   lib.awningYellow = makeAwning('#f5b820', '#fffdf7');
   lib.awningTeal = makeAwning('#1d9b8c', '#fffdf7');
 
-  // Star-embossed gold coin face (matching photo-2.jpg!)
   {
     const S = 256;
     const { canvas, ctx } = makeCanvas(S, S);
@@ -389,7 +604,6 @@ export function createTextureLibrary(loadingManager = undefined) {
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, S, S);
 
-    // Outer embossed coin ring
     ctx.strokeStyle = '#b46900';
     ctx.lineWidth = 14;
     ctx.beginPath();
@@ -402,7 +616,6 @@ export function createTextureLibrary(loadingManager = undefined) {
     ctx.arc(S / 2, S / 2, S * 0.37, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Raised 5-point center star
     drawStar(ctx, S / 2, S / 2 + 4, 5, S * 0.25, S * 0.115);
     ctx.fillStyle = '#b46900';
     ctx.fill();
@@ -469,7 +682,7 @@ export function createTextureLibrary(loadingManager = undefined) {
   }
 
   // =========================================================================
-  // 10. PIXAR-STYLE CHARACTER FACE TEXTURES (Matching photo-3.jpg & photo-4.jpg!)
+  // 10. PIXAR-STYLE CHARACTER FACE TEXTURES (512x512)
   // =========================================================================
   lib.createRunnerFaceTexture = (skinHex = '#f6c39d') => {
     const W = 512;
@@ -478,7 +691,6 @@ export function createTextureLibrary(loadingManager = undefined) {
     ctx.fillStyle = skinHex;
     ctx.fillRect(0, 0, W, H);
 
-    // Warm rosy Pixar cheeks
     for (const cx of [174, 338]) {
       const g = ctx.createRadialGradient(cx, 286, 4, cx, 286, 42);
       g.addColorStop(0, 'rgba(240,120,95,0.36)');
@@ -489,7 +701,6 @@ export function createTextureLibrary(loadingManager = undefined) {
       ctx.fill();
     }
 
-    // Subtle cute freckles across nose bridge (photo-3.jpg!)
     ctx.fillStyle = 'rgba(166,95,58,0.45)';
     for (const [fx, fy] of [[186, 280], [198, 286], [210, 278], [302, 278], [314, 286], [326, 280]]) {
       ctx.beginPath();
@@ -497,9 +708,7 @@ export function createTextureLibrary(loadingManager = undefined) {
       ctx.fill();
     }
 
-    // Expressive big brown Pixar eyes with glossy catchlights
     for (const ex of [200, 312]) {
-      // Eye white
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
       ctx.ellipse(ex, 240, 32, 36, 0, 0, Math.PI * 2);
@@ -508,7 +717,6 @@ export function createTextureLibrary(loadingManager = undefined) {
       ctx.lineWidth = 4;
       ctx.stroke();
 
-      // Rich warm brown iris
       const ig = ctx.createRadialGradient(ex, 244, 4, ex, 244, 22);
       ig.addColorStop(0, '#8c4c20');
       ig.addColorStop(0.65, '#4b250e');
@@ -518,13 +726,11 @@ export function createTextureLibrary(loadingManager = undefined) {
       ctx.arc(ex, 244, 22, 0, Math.PI * 2);
       ctx.fill();
 
-      // Pupil
       ctx.fillStyle = '#0f0905';
       ctx.beginPath();
       ctx.arc(ex, 244, 11, 0, Math.PI * 2);
       ctx.fill();
 
-      // Specular Pixar eye catchlights
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
       ctx.arc(ex - 7, 232, 7.5, 0, Math.PI * 2);
@@ -533,14 +739,12 @@ export function createTextureLibrary(loadingManager = undefined) {
       ctx.arc(ex + 7, 252, 3.5, 0, Math.PI * 2);
       ctx.fill();
 
-      // Bold expressive dark-brown eyebrow
       ctx.fillStyle = '#3b2112';
       ctx.beginPath();
       ctx.roundRect(ex - 34, 186, 68, 15, 7);
       ctx.fill();
     }
 
-    // Confident warm smile
     ctx.strokeStyle = '#7c4028';
     ctx.lineWidth = 6;
     ctx.lineCap = 'round';
@@ -551,7 +755,6 @@ export function createTextureLibrary(loadingManager = undefined) {
     return finalizeCanvasTex(canvas, 1, 1, true, true);
   };
 
-  // Inspector Guard expressive face (angry eyebrows + rosy cheeks — photo-4.jpg!)
   {
     const W = 512;
     const H = 512;
@@ -559,7 +762,6 @@ export function createTextureLibrary(loadingManager = undefined) {
     ctx.fillStyle = '#f2be92';
     ctx.fillRect(0, 0, W, H);
 
-    // Rosy cheeks
     for (const cx of [174, 338]) {
       const g = ctx.createRadialGradient(cx, 280, 6, cx, 280, 48);
       g.addColorStop(0, 'rgba(224,90,72,0.42)');
@@ -570,7 +772,6 @@ export function createTextureLibrary(loadingManager = undefined) {
       ctx.fill();
     }
 
-    // Eyes + furrowed angry eyebrows
     for (const [ex, dir] of [[204, -1], [308, 1]]) {
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
@@ -595,7 +796,6 @@ export function createTextureLibrary(loadingManager = undefined) {
       ctx.restore();
     }
 
-    // Open shouting mouth below mustache
     ctx.fillStyle = '#5c1414';
     ctx.beginPath();
     ctx.ellipse(256, 336, 42, 22, 0, 0, Math.PI * 2);
@@ -607,7 +807,7 @@ export function createTextureLibrary(loadingManager = undefined) {
   }
 
   // =========================================================================
-  // 11. UTILITY SOFT RADIAL GLOW & CONTACT SHADOW TEXTURES
+  // 11. SOFT GLOW, RADIAL BLOB SHADOW & GROUNDED CONTACT-SHADOW AO STRIPS
   // =========================================================================
   {
     const { canvas, ctx } = makeCanvas(128, 128);
@@ -618,22 +818,45 @@ export function createTextureLibrary(loadingManager = undefined) {
     g.addColorStop(1, 'rgba(255,200,120,0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, 128, 128);
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    lib.glowSprite = tex;
+    lib.glowSprite = finalizeCanvasTex(canvas, 1, 1, true, true);
   }
 
   {
     const { canvas, ctx } = makeCanvas(128, 128);
     const g = ctx.createRadialGradient(64, 64, 8, 64, 64, 62);
-    g.addColorStop(0, 'rgba(0,0,0,0.58)');
-    g.addColorStop(0.55, 'rgba(0,0,0,0.28)');
-    g.addColorStop(1, 'rgba(0,0,0,0)');
+    g.addColorStop(0, 'rgba(24,18,12,0.58)');
+    g.addColorStop(0.52, 'rgba(24,18,12,0.28)');
+    g.addColorStop(1, 'rgba(24,18,12,0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, 128, 128);
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    lib.shadowBlob = tex;
+    lib.shadowBlob = finalizeCanvasTex(canvas, 1, 1, true, true);
+  }
+
+  // Contact-shadow strip for wall/curb bases (darkest at x=0, fading softly outward to x=128)
+  {
+    const { canvas, ctx } = makeCanvas(128, 32);
+    const g = ctx.createLinearGradient(0, 0, 128, 0);
+    g.addColorStop(0, 'rgba(30,20,12,0.46)');
+    g.addColorStop(0.35, 'rgba(30,20,12,0.2)');
+    g.addColorStop(1, 'rgba(30,20,12,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 128, 32);
+    lib.wallContactAO = finalizeCanvasTex(canvas, 1, 1, true, true);
+  }
+
+  // Grounded contact-shadow AO rectangle under stationary/parked trains
+  {
+    const { canvas, ctx } = makeCanvas(128, 256);
+    const g = ctx.createRadialGradient(64, 128, 16, 64, 128, 64);
+    g.addColorStop(0, 'rgba(18,12,8,0.62)');
+    g.addColorStop(0.62, 'rgba(18,12,8,0.34)');
+    g.addColorStop(1, 'rgba(18,12,8,0)');
+    ctx.save();
+    ctx.scale(1, 2);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 128, 128);
+    ctx.restore();
+    lib.trainContactAO = finalizeCanvasTex(canvas, 1, 1, true, true);
   }
 
   return lib;

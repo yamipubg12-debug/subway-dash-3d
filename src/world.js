@@ -5,6 +5,7 @@ import { applyCurvedWorld, updateCurvedWorld } from './curvedWorld.js';
 
 const SEGMENT_LENGTH = 36;
 const SEGMENT_COUNT = 8;
+const SLEEPERS_PER_LANE = 16;
 
 const SKY_VERT = /* glsl */ `
   varying vec3 vDir;
@@ -58,29 +59,29 @@ const SKY_FRAG = /* glsl */ `
     vec3 dir = normalize(vDir);
     float h = clamp(dir.y, -0.2, 1.0);
 
-    // Bright azure sunlit sky matching photo-2.jpg
-    vec3 sky = mix(uHorizonColor, uMidColor, smoothstep(-0.04, 0.26, h));
-    sky = mix(sky, uTopColor, smoothstep(0.18, 0.76, h));
+    // Horizon blends seamlessly into exact THREE.Fog horizon color
+    vec3 sky = mix(uHorizonColor, uMidColor, smoothstep(0.0, 0.28, h));
+    sky = mix(sky, uTopColor, smoothstep(0.18, 0.78, h));
 
-    float horizonBand = exp(-abs(dir.y) * 8.0);
-    sky = mix(sky, uHorizonColor * 1.08, horizonBand * 0.45);
+    // Lock low horizon cleanly to uHorizonColor so curved-world fog fades invisibly
+    float lowerBlend = smoothstep(0.06, -0.02, dir.y);
+    sky = mix(sky, uHorizonColor, lowerBlend);
 
     vec3 sDir = normalize(uSunDir);
     float sunDot = max(dot(dir, sDir), 0.0);
-    float mieWide = pow(sunDot, 5.0) * 0.34;
-    float mieTight = pow(sunDot, 36.0) * 0.56;
-    float sunDisk = smoothstep(0.996, 0.9988, sunDot) * 2.1;
+    float mieWide = pow(sunDot, 5.0) * 0.3;
+    float mieTight = pow(sunDot, 38.0) * 0.48;
+    float sunDisk = smoothstep(0.9962, 0.9988, sunDot) * 1.85;
     sky += uSunColor * (mieWide + mieTight + sunDisk) * uSunVisibility;
 
-    // Soft stylized cartoon clouds in sky backdrop
-    if (dir.y > 0.02) {
+    if (dir.y > 0.03) {
       vec2 cloudUV = dir.xz / (dir.y + 0.28) * 1.15 + vec2(uTime * 0.009, uTime * 0.004);
       float n = fbm(cloudUV);
-      float cloudMask = smoothstep(0.49, 0.72, n) * smoothstep(0.02, 0.16, dir.y) * (1.0 - smoothstep(0.66, 0.98, dir.y) * 0.35);
-      vec3 cloudLit = mix(vec3(1.0, 0.995, 0.98), uSunColor * 1.12, 0.25 + pow(sunDot, 3.0) * 0.4);
-      vec3 cloudNight = vec3(0.12, 0.18, 0.32);
+      float cloudMask = smoothstep(0.5, 0.73, n) * smoothstep(0.03, 0.16, dir.y) * (1.0 - smoothstep(0.66, 0.98, dir.y) * 0.35);
+      vec3 cloudLit = mix(vec3(1.0, 0.995, 0.98), uSunColor * 1.08, 0.22 + pow(sunDot, 3.0) * 0.35);
+      vec3 cloudNight = vec3(0.14, 0.19, 0.36);
       vec3 cloudCol = mix(cloudLit, cloudNight, uNightFactor * 0.88);
-      sky = mix(sky, cloudCol, cloudMask * mix(0.84, 0.28, uNightFactor));
+      sky = mix(sky, cloudCol, cloudMask * mix(0.82, 0.28, uNightFactor));
     }
 
     if (uNightFactor > 0.3 && dir.y > 0.08) {
@@ -112,9 +113,12 @@ export class World {
     this._disposableGeos = [];
     this._disposableMats = [];
 
+    const dayPhase = DAY_CYCLE.phases[0];
+
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(DAY_CYCLE.phases[0].skyTop);
-    this.scene.fog = new THREE.FogExp2(DAY_CYCLE.phases[0].skyFog, 0.0046);
+    this.scene.background = new THREE.Color(dayPhase.skyTop);
+    // Linear THREE.Fog matching exact horizon sky color for each Day/Sunset/Night phase
+    this.scene.fog = new THREE.Fog(dayPhase.skyFog, dayPhase.fogNear, dayPhase.fogFar);
 
     const aspect = container.clientWidth / Math.max(1, container.clientHeight);
     this.camera = new THREE.PerspectiveCamera(62, aspect, 0.2, 260);
@@ -122,13 +126,14 @@ export class World {
     this.camera.lookAt(0, 2.2, -14);
     this.baseFov = 62;
 
+    // Renderer capped at DPR 1.5 for locked 60 FPS on iPhone Safari + calibrated ACESFilmicToneMapping
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.setSize(container.clientWidth, container.clientHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.toneMappingExposure = 1.04;
     container.appendChild(this.renderer.domElement);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -136,32 +141,34 @@ export class World {
     const roomEnv = new RoomEnvironment();
     this._envRT = pmrem.fromScene(roomEnv, 0.04);
     this.scene.environment = this._envRT.texture;
-    this.scene.environmentIntensity = 0.72;
+    this.scene.environmentIntensity = 0.65;
     roomEnv.dispose();
     pmrem.dispose();
 
-    // Bright sunny Pixar-arcade lighting matching photo-2.jpg
-    this.hemiLight = new THREE.HemisphereLight(0xbbe6ff, 0x9e7d57, 1.15);
+    // 1. Pixar-Style Lighting Rig (Day Default: sky #87ceeb, warm bounce ground #d9a066)
+    this.hemiLight = new THREE.HemisphereLight(dayPhase.hemiSky, dayPhase.hemiGround, dayPhase.hemiIntensity);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff8e4, 1.85);
-    this.sunLight.position.set(22, 40, 18);
+    // Warm sun (#fff4dc, intensity 2.2) positioned diagonally forward-right with tight PCFShadowMap bounds ahead of player
+    this.sunLight = new THREE.DirectionalLight(dayPhase.sunColor, dayPhase.sunIntensity);
+    this.sunLight.position.set(24, 38, -10);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(2048, 2048);
     this.sunLight.shadow.camera.near = 4;
-    this.sunLight.shadow.camera.far = 110;
-    this.sunLight.shadow.camera.left = -18;
-    this.sunLight.shadow.camera.right = 18;
-    this.sunLight.shadow.camera.top = 24;
-    this.sunLight.shadow.camera.bottom = -28;
+    this.sunLight.shadow.camera.far = 105;
+    this.sunLight.shadow.camera.left = -16;
+    this.sunLight.shadow.camera.right = 16;
+    this.sunLight.shadow.camera.top = 34;
+    this.sunLight.shadow.camera.bottom = -18;
     this.sunLight.shadow.bias = -0.0004;
     this.sunLight.shadow.normalBias = 0.025;
-    this.sunLight.target.position.set(0, 0, -10);
+    this.sunLight.target.position.set(0, 0, -18);
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    this.rimLight = new THREE.DirectionalLight(0x9cd8ff, 0.45);
-    this.rimLight.position.set(-18, 16, -24);
+    // Soft sky-bounce front fill so incoming train faces & character backs never crush to black
+    this.rimLight = new THREE.DirectionalLight(0xd6eeff, 0.48);
+    this.rimLight.position.set(-16, 18, 22);
     this.scene.add(this.rimLight);
 
     this.cloudMat = null;
@@ -174,9 +181,10 @@ export class World {
     this.beaconMaterials = [];
     this._buildTrackSegments();
 
+    // Reusable scratch objects (zero per-frame allocations!)
     this._c1 = new THREE.Color();
     this._c2 = new THREE.Color();
-    this._sunDir = new THREE.Vector3(0.28, 0.45, -0.84).normalize();
+    this._sunDir = new THREE.Vector3(0.38, 0.52, -0.76).normalize();
 
     this._onResize = () => this.resize();
     window.addEventListener('resize', this._onResize);
@@ -204,10 +212,10 @@ export class World {
         fragmentShader: SKY_FRAG,
         uniforms: {
           uTopColor: { value: new THREE.Color(0x1e8eed) },
-          uMidColor: { value: new THREE.Color(0x69c7ff) },
-          uHorizonColor: { value: new THREE.Color(0xd2efff) },
-          uSunDir: { value: new THREE.Vector3(0.26, 0.36, -0.9).normalize() },
-          uSunColor: { value: new THREE.Color(0xfff5d1) },
+          uMidColor: { value: new THREE.Color(0x6ec7ff) },
+          uHorizonColor: { value: new THREE.Color(0xb7e4ff) },
+          uSunDir: { value: new THREE.Vector3(0.38, 0.52, -0.76).normalize() },
+          uSunColor: { value: new THREE.Color(0xfff4dc) },
           uSunVisibility: { value: 1.0 },
           uNightFactor: { value: 0.0 },
           uTime: { value: 0.0 },
@@ -222,19 +230,19 @@ export class World {
     this.skyDome.renderOrder = -2;
     this.skyGroup.add(this.skyDome);
 
-    // Big Fluffy Pixar-Style 3D Cartoon Clouds floating in the sky (photo-2.jpg!)
+    // Big Fluffy Pixar-Style 3D Cartoon Clouds
     this.cloudMat = this._trackMat(
       new THREE.MeshStandardMaterial({
         color: 0xffffff,
         emissive: 0xdff2ff,
-        emissiveIntensity: 0.32,
-        roughness: 0.92,
+        emissiveIntensity: 0.28,
+        roughness: 0.94,
         metalness: 0.0,
         fog: false,
       }),
       false
     );
-    const puffGeo = this._trackGeo(new THREE.SphereGeometry(1, 14, 10));
+    const puffGeo = this._trackGeo(new THREE.SphereGeometry(1, 12, 10));
     const cloudCoords = [
       [-34, 42, -110, 4.6],
       [28, 38, -125, 5.2],
@@ -264,7 +272,6 @@ export class World {
       this.clouds.push({ group: cg, baseX: cx, phase: Math.random() * 6.28 });
     }
 
-    // Moon & Stars at Night
     const moonGeo = this._trackGeo(new THREE.SphereGeometry(5.2, 20, 16));
     this.moonMat = this._trackMat(
       new THREE.MeshBasicMaterial({ color: 0xeaf2ff, fog: false, transparent: true, opacity: 0 }),
@@ -293,7 +300,7 @@ export class World {
       this.skyGroup.add(this.moonHalo);
     }
 
-    const starCount = 240;
+    const starCount = 220;
     const positions = new Float32Array(starCount * 3);
     for (let i = 0; i < starCount; i++) {
       const theta = Math.random() * Math.PI * 2;
@@ -314,39 +321,107 @@ export class World {
   }
 
   _buildTrackSegments() {
-    // --- Shared Studio-Art Curved-World Materials ---
-    const trackLaneMat = this._trackMat(
-      new THREE.MeshStandardMaterial({ map: this.textures.trackLane, roughness: 0.78, metalness: 0.08 })
+    // --- Tuned PBR Materials with Procedural Normal & Roughness Maps ---
+    const trackBedMat = this._trackMat(
+      new THREE.MeshStandardMaterial({
+        map: this.textures.track3Lane || this.textures.trackLane,
+        normalMap: this.textures.trackNormal || null,
+        normalScale: new THREE.Vector2(0.7, 0.7),
+        roughnessMap: this.textures.trackRoughness || null,
+        roughness: 0.94,
+        metalness: 0.0,
+      })
     );
+
     const ballastShoulderMat = this._trackMat(
-      new THREE.MeshStandardMaterial({ map: this.textures.ballastShoulder, roughness: 0.88, metalness: 0.04 })
+      new THREE.MeshStandardMaterial({
+        map: this.textures.ballastShoulder,
+        normalMap: this.textures.ballastNormal || null,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        roughnessMap: this.textures.ballastRoughness || null,
+        roughness: 0.94,
+        metalness: 0.0,
+      })
     );
+
+    // Instanced 3D Wooden Track Sleepers: metalness 0, roughness 0.92 + wood grain normalMap
+    const sleeperMat = this._trackMat(
+      new THREE.MeshStandardMaterial({
+        map: this.textures.sleeper || null,
+        normalMap: this.textures.sleeperNormal || null,
+        normalScale: new THREE.Vector2(0.8, 0.8),
+        roughnessMap: this.textures.sleeperRoughness || null,
+        roughness: 0.92,
+        metalness: 0.0,
+      })
+    );
+
+    // Steel Rails: exact metalness 0.85, roughness 0.25
     const railHeadMat = this._trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xeef5fc, roughness: 0.18, metalness: 0.9 })
+      new THREE.MeshStandardMaterial({
+        color: 0xe8eff7,
+        roughness: 0.25,
+        metalness: 0.85,
+      })
     );
     const railBaseMat = this._trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x614f41, roughness: 0.68, metalness: 0.45 })
+      new THREE.MeshStandardMaterial({
+        color: 0x5c4c40,
+        roughness: 0.55,
+        metalness: 0.75,
+      })
     );
+
     const sideGroundMat = this._trackMat(
-      new THREE.MeshStandardMaterial({ map: this.textures.asphalt, roughness: 0.85, metalness: 0.04 })
+      new THREE.MeshStandardMaterial({
+        map: this.textures.asphalt,
+        roughness: 0.92,
+        metalness: 0.0,
+      })
     );
     const curbMat = this._trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xd1c7b8, roughness: 0.76, metalness: 0.04 })
+      new THREE.MeshStandardMaterial({
+        color: 0xd1c7b8,
+        roughness: 0.9,
+        metalness: 0.0,
+      })
     );
+
+    // Brick Retaining Walls: metalness 0, roughness 0.92 + Sobel brick normalMap & roughnessMap
     const wallMat = this._trackMat(
-      new THREE.MeshStandardMaterial({ map: this.textures.wall, roughness: 0.78, metalness: 0.04 })
+      new THREE.MeshStandardMaterial({
+        map: this.textures.wall,
+        normalMap: this.textures.wallNormal || null,
+        normalScale: new THREE.Vector2(0.9, 0.9),
+        roughnessMap: this.textures.wallRoughness || null,
+        roughness: 0.92,
+        metalness: 0.0,
+      })
     );
     const concreteCapMat = this._trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xd9cfc0, roughness: 0.76, metalness: 0.04 })
+      new THREE.MeshStandardMaterial({
+        color: 0xd9cfc0,
+        roughness: 0.9,
+        metalness: 0.0,
+      })
     );
 
-    const steelDarkMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0x2a3441, roughness: 0.46, metalness: 0.68 }));
-    const steelGalvMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0x768696, roughness: 0.36, metalness: 0.72 }));
-    const tunnelMat = this._trackMat(new THREE.MeshStandardMaterial({ map: this.textures.tunnel, roughness: 0.82, metalness: 0.06 }));
-    const hazardStripeMat = this._trackMat(new THREE.MeshStandardMaterial({ map: this.textures.barrierYellow, roughness: 0.5, metalness: 0.12 }));
+    // Wall-to-track Contact-Shadow AO Darkening Strip Material
+    const wallContactAOMat = this._trackMat(
+      new THREE.MeshBasicMaterial({
+        map: this.textures.wallContactAO || null,
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false,
+      })
+    );
+
+    const steelDarkMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0x2e3b4a, roughness: 0.38, metalness: 0.72 }));
+    const tunnelMat = this._trackMat(new THREE.MeshStandardMaterial({ map: this.textures.tunnel, roughness: 0.9, metalness: 0.0 }));
+    const hazardStripeMat = this._trackMat(new THREE.MeshStandardMaterial({ map: this.textures.barrierYellow, roughness: 0.65, metalness: 0.08 }));
 
     const lampMat = this._trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xfff8dc, emissive: 0xffc65c, emissiveIntensity: 0.35, roughness: 0.22 })
+      new THREE.MeshStandardMaterial({ color: 0xfff8dc, emissive: 0xffc65c, emissiveIntensity: 0.35, roughness: 0.25 })
     );
     this.lampMaterials.push(lampMat);
 
@@ -377,36 +452,37 @@ export class World {
     );
 
     const signalGreenMat = this._trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x22e564, emissive: 0x16c754, emissiveIntensity: 1.8, roughness: 0.2 })
+      new THREE.MeshStandardMaterial({ color: 0x22e564, emissive: 0x16c754, emissiveIntensity: 1.8, roughness: 0.22 })
     );
     const signalRedMat = this._trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xdc2626, emissiveIntensity: 1.4, roughness: 0.2 })
+      new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xdc2626, emissiveIntensity: 1.4, roughness: 0.22 })
     );
-    const beaconMat = this._trackMat(new THREE.MeshBasicMaterial({ color: 0xff2d20 }));
-    this.beaconMaterials.push(beaconMat);
 
-    // Orange & White Traffic Cone Materials (straight from photo-2.jpg!)
-    const coneOrangeMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0xff6a1a, roughness: 0.45 }));
-    const coneWhiteMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4 }));
+    // Traffic Cone Materials (Instanced across segments!)
+    const coneOrangeMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0xff6a1a, roughness: 0.48, metalness: 0.04 }));
+    const coneWhiteMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.42, metalness: 0.04 }));
 
-    // Vibrant Pixar Cartoon Foliage & Ivy Vines (photo-2.jpg!)
-    const barkMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0x7c4f2b, roughness: 0.88 }));
+    // Stylized Cartoon Foliage & Ivy Vines
+    const barkMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0x7c4f2b, roughness: 0.92, metalness: 0.0 }));
     const foliageMats = [
-      this._trackMat(new THREE.MeshStandardMaterial({ color: 0x4db83a, roughness: 0.72 })),
-      this._trackMat(new THREE.MeshStandardMaterial({ color: 0x64c93e, roughness: 0.7 })),
-      this._trackMat(new THREE.MeshStandardMaterial({ color: 0x7ed446, roughness: 0.72 })),
-      this._trackMat(new THREE.MeshStandardMaterial({ color: 0x3b9d34, roughness: 0.76 })),
+      this._trackMat(new THREE.MeshStandardMaterial({ color: 0x4db83a, roughness: 0.88, metalness: 0.0 })),
+      this._trackMat(new THREE.MeshStandardMaterial({ color: 0x64c93e, roughness: 0.88, metalness: 0.0 })),
+      this._trackMat(new THREE.MeshStandardMaterial({ color: 0x7ed446, roughness: 0.88, metalness: 0.0 })),
+      this._trackMat(new THREE.MeshStandardMaterial({ color: 0x3b9d34, roughness: 0.9, metalness: 0.0 })),
     ];
-    const ivyMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0x48b03a, roughness: 0.74 }));
+    const ivyMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0x48b03a, roughness: 0.88, metalness: 0.0 }));
 
-    // User's Nano Banana Building Facades (photo-1.jpg + teal/gold variants)
+    // User's Building Facades: metalness 0, roughness 0.92 + procedural facadeNormal & facadeRoughness
     const buildingMaterials = (this.textures.buildingVariants || []).map((v) => {
       const mat = this._trackMat(
         new THREE.MeshStandardMaterial({
           map: v.map,
           color: v.tint ?? 0xffffff,
-          roughness: 0.72,
-          metalness: 0.06,
+          normalMap: this.textures.facadeNormal || null,
+          normalScale: new THREE.Vector2(0.75, 0.75),
+          roughnessMap: this.textures.facadeRoughness || null,
+          roughness: 0.92,
+          metalness: 0.0,
           emissive: new THREE.Color(0xfff1cc),
           emissiveMap: v.emissiveMap,
           emissiveIntensity: 0.04,
@@ -416,34 +492,36 @@ export class World {
       return mat;
     });
 
-    const roofParapetMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0xdfd3be, roughness: 0.78 }));
-    const hvacMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0xd6dce2, roughness: 0.5, metalness: 0.25 }));
-    const woodTowerMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0x9b6b3e, roughness: 0.84 }));
-    const woodRoofMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0x6e4a2d, roughness: 0.82 }));
-    const dishMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0xe6edf4, roughness: 0.38, metalness: 0.3 }));
+    const roofParapetMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0xdfd3be, roughness: 0.92, metalness: 0.0 }));
+    const hvacMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0xd6dce2, roughness: 0.55, metalness: 0.25 }));
+    const woodTowerMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0x9b6b3e, roughness: 0.9, metalness: 0.0 }));
+    const woodRoofMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0x6e4a2d, roughness: 0.9, metalness: 0.0 }));
+    const dishMat = this._trackMat(new THREE.MeshStandardMaterial({ color: 0xe6edf4, roughness: 0.42, metalness: 0.25 }));
     const awningMats = [
-      this._trackMat(new THREE.MeshStandardMaterial({ map: this.textures.awningRed, roughness: 0.7 })),
-      this._trackMat(new THREE.MeshStandardMaterial({ map: this.textures.awningYellow, roughness: 0.7 })),
-      this._trackMat(new THREE.MeshStandardMaterial({ map: this.textures.awningTeal, roughness: 0.7 })),
+      this._trackMat(new THREE.MeshStandardMaterial({ map: this.textures.awningRed, roughness: 0.88, metalness: 0.0 })),
+      this._trackMat(new THREE.MeshStandardMaterial({ map: this.textures.awningYellow, roughness: 0.88, metalness: 0.0 })),
+      this._trackMat(new THREE.MeshStandardMaterial({ map: this.textures.awningTeal, roughness: 0.88, metalness: 0.0 })),
     ];
     const laundryMats = [
-      this._trackMat(new THREE.MeshStandardMaterial({ color: 0xff5a4f, roughness: 0.8, side: THREE.DoubleSide })),
-      this._trackMat(new THREE.MeshStandardMaterial({ color: 0xffd43b, roughness: 0.8, side: THREE.DoubleSide })),
-      this._trackMat(new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.8, side: THREE.DoubleSide })),
-      this._trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8, side: THREE.DoubleSide })),
+      this._trackMat(new THREE.MeshStandardMaterial({ color: 0xff5a4f, roughness: 0.9, side: THREE.DoubleSide })),
+      this._trackMat(new THREE.MeshStandardMaterial({ color: 0xffd43b, roughness: 0.9, side: THREE.DoubleSide })),
+      this._trackMat(new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.9, side: THREE.DoubleSide })),
+      this._trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, side: THREE.DoubleSide })),
     ];
 
-    // --- Shared Subdivided Geometries (smooth Curved-World bending!) ---
+    // --- Shared Subdivided Geometries (Curved-World ready!) ---
     const Z_SEGS = 18;
-    const laneGroundGeo = this._trackGeo(new THREE.PlaneGeometry(3.2, SEGMENT_LENGTH, 1, Z_SEGS));
+    const trackBedGeo = this._trackGeo(new THREE.PlaneGeometry(9.6, SEGMENT_LENGTH, 3, Z_SEGS));
     const shoulderGeo = this._trackGeo(new THREE.PlaneGeometry(1.9, SEGMENT_LENGTH, 1, Z_SEGS));
+    const contactAOGeo = this._trackGeo(new THREE.PlaneGeometry(1.45, SEGMENT_LENGTH, 1, Z_SEGS));
     const sidewalkGeo = this._trackGeo(new THREE.BoxGeometry(28, 0.5, SEGMENT_LENGTH, 1, 1, Z_SEGS));
     const curbGeo = this._trackGeo(new THREE.BoxGeometry(1.15, 0.42, SEGMENT_LENGTH, 1, 1, Z_SEGS));
     const wallGeo = this._trackGeo(new THREE.BoxGeometry(0.65, 4.1, SEGMENT_LENGTH, 1, 1, Z_SEGS));
     const wallCapGeo = this._trackGeo(new THREE.BoxGeometry(0.92, 0.28, SEGMENT_LENGTH, 1, 1, Z_SEGS));
     const pilasterGeo = this._trackGeo(new THREE.BoxGeometry(0.95, 4.2, 0.88));
 
-    const railBaseGeo = this._trackGeo(new THREE.BoxGeometry(0.15, 0.06, SEGMENT_LENGTH, 1, 1, Z_SEGS));
+    const sleeperGeo = this._trackGeo(new THREE.BoxGeometry(2.15, 0.075, 0.34));
+    const railBaseGeo = this._trackGeo(new THREE.BoxGeometry(0.14, 0.055, SEGMENT_LENGTH, 1, 1, Z_SEGS));
     const railHeadGeo = this._trackGeo(new THREE.BoxGeometry(0.1, 0.095, SEGMENT_LENGTH, 1, 1, Z_SEGS));
 
     // Traffic Cone & Ivy Geometries
@@ -453,7 +531,7 @@ export class World {
     const ivyBlobGeo = this._trackGeo(new THREE.DodecahedronGeometry(0.55, 1));
     const ivyVineGeo = this._trackGeo(new THREE.CapsuleGeometry(0.18, 0.9, 5, 8));
 
-    // Slim Side Streetlamp (keeps open blue sky clean like photo-2.jpg!)
+    // Slim Side Streetlamp
     const lampPostGeo = this._trackGeo(new THREE.CylinderGeometry(0.08, 0.11, 5.2, 8));
     const lampArmGeo = this._trackGeo(new THREE.BoxGeometry(1.3, 0.1, 0.1));
     const lampLensGeo = this._trackGeo(new THREE.SphereGeometry(0.22, 10, 8));
@@ -465,8 +543,8 @@ export class World {
     const sigLensGeo = this._trackGeo(new THREE.SphereGeometry(0.14, 10, 8));
 
     const trunkGeo = this._trackGeo(new THREE.CylinderGeometry(0.24, 0.36, 4.6, 8));
-    const canopyLgGeo = this._trackGeo(new THREE.SphereGeometry(2.05, 14, 12));
-    const canopyMdGeo = this._trackGeo(new THREE.SphereGeometry(1.5, 12, 10));
+    const canopyLgGeo = this._trackGeo(new THREE.SphereGeometry(2.05, 12, 10));
+    const canopyMdGeo = this._trackGeo(new THREE.SphereGeometry(1.5, 10, 8));
     const bushGeo = this._trackGeo(new THREE.SphereGeometry(1.0, 10, 8));
 
     // Bridge & Tunnel Geometries
@@ -484,13 +562,13 @@ export class World {
     const tunnelLampFixtureGeo = this._trackGeo(new THREE.BoxGeometry(4.8, 0.18, 0.42));
     const tunnelLampGlowGeo = this._trackGeo(new THREE.PlaneGeometry(6.8, 2.8));
 
-    // Building & Iconic photo-2.jpg Rooftop Prop Geometries (Water Tower, Fire Escapes, Awnings, Dish, Clothesline)
+    // Building & Rooftop Prop Geometries
     const unitBoxGeo = this._trackGeo(new THREE.BoxGeometry(1, 1, 1, 1, 1, 6));
     const hvacUnitGeo = this._trackGeo(new THREE.BoxGeometry(2.1, 1.1, 1.8));
     const towerTankGeo = this._trackGeo(new THREE.CylinderGeometry(1.55, 1.65, 2.8, 12));
     const towerRoofGeo = this._trackGeo(new THREE.ConeGeometry(1.88, 1.25, 12));
     const towerLegGeo = this._trackGeo(new THREE.BoxGeometry(0.18, 2.2, 0.18));
-    const dishBowlGeo = this._trackGeo(new THREE.SphereGeometry(0.9, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.45));
+    const dishBowlGeo = this._trackGeo(new THREE.SphereGeometry(0.9, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.45));
     const awningGeo = this._trackGeo(new THREE.BoxGeometry(1.35, 0.16, 4.6));
     const firePlatformGeo = this._trackGeo(new THREE.BoxGeometry(1.1, 0.1, 4.2));
     const fireRailGeo = this._trackGeo(new THREE.BoxGeometry(0.08, 0.72, 4.2));
@@ -499,27 +577,60 @@ export class World {
     clotheslineGeo.rotateZ(Math.PI / 2);
     const clothGeo = this._trackGeo(new THREE.PlaneGeometry(0.95, 1.35));
 
+    // Reusable init-time matrix for populating InstancedMeshes cleanly
+    const dummy = new THREE.Object3D();
+
     for (let i = 0; i < SEGMENT_COUNT; i++) {
       const seg = new THREE.Group();
       seg.position.z = 18 - i * SEGMENT_LENGTH;
 
-      // 1. Hand-Painted 3-Lane Track Bed + Warm Sunlit Sand/Gravel Shoulders
-      for (const lx of LANES) {
-        const laneBed = new THREE.Mesh(laneGroundGeo, trackLaneMat);
-        laneBed.rotation.x = -Math.PI / 2;
-        laneBed.position.set(lx, 0, 0);
-        laneBed.receiveShadow = true;
-        seg.add(laneBed);
-      }
+      // 1. Hand-Painted 3-Lane Track Bed + Warm Gravel Shoulders (single plane across all 3 lanes!)
+      const trackBed = new THREE.Mesh(trackBedGeo, trackBedMat);
+      trackBed.rotation.x = -Math.PI / 2;
+      trackBed.receiveShadow = true;
+      seg.add(trackBed);
+
       for (const side of [-1, 1]) {
         const shoulder = new THREE.Mesh(shoulderGeo, ballastShoulderMat);
         shoulder.rotation.x = -Math.PI / 2;
         shoulder.position.set(side * 5.75, -0.005, 0);
         shoulder.receiveShadow = true;
         seg.add(shoulder);
+
+        // Contact-Shadow Darkening AO Strip where retaining wall / curb meets the track bed
+        const contactAO = new THREE.Mesh(contactAOGeo, wallContactAOMat);
+        contactAO.rotation.x = -Math.PI / 2;
+        contactAO.rotation.z = side > 0 ? Math.PI : 0;
+        contactAO.position.set(side * 5.58, 0.02, 0);
+        seg.add(contactAO);
       }
 
-      // 2. Concrete Curbs, Terracotta Graffiti Brick Retaining Walls & Cascading Green Ivy!
+      // 2. INSTANCED 3D WOODEN TRACK SLEEPERS (48 sleepers = 1 single draw call per segment!)
+      const sleeperInst = new THREE.InstancedMesh(sleeperGeo, sleeperMat, SLEEPERS_PER_LANE * LANES.length);
+      sleeperInst.receiveShadow = true;
+      let sIdx = 0;
+      const sleeperStep = SEGMENT_LENGTH / SLEEPERS_PER_LANE;
+      for (const lx of LANES) {
+        for (let s = 0; s < SLEEPERS_PER_LANE; s++) {
+          const sz = -SEGMENT_LENGTH * 0.5 + (s + 0.5) * sleeperStep;
+          dummy.position.set(lx, 0.036, sz);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          sleeperInst.setMatrixAt(sIdx++, dummy.matrix);
+        }
+      }
+      sleeperInst.instanceMatrix.needsUpdate = true;
+      seg.add(sleeperInst);
+
+      // 3. Curbs, Brick Retaining Walls (w/ Normal+Roughness Maps) & Instanced Pilasters
+      const pilasterInst = new THREE.InstancedMesh(pilasterGeo, concreteCapMat, 6);
+      pilasterInst.castShadow = true;
+      pilasterInst.receiveShadow = true;
+      let pIdx = 0;
+
+      const conePositions = [];
+
       for (const side of [-1, 1]) {
         const sidewalk = new THREE.Mesh(sidewalkGeo, sideGroundMat);
         sidewalk.position.set(side * 20.6, -0.1, 0);
@@ -543,14 +654,13 @@ export class World {
         seg.add(wallCap);
 
         for (const pz of [-12, 0, 12]) {
-          const pilaster = new THREE.Mesh(pilasterGeo, concreteCapMat);
-          pilaster.position.set(side * 7.62, 2.1, pz);
-          pilaster.castShadow = true;
-          pilaster.receiveShadow = true;
-          seg.add(pilaster);
+          dummy.position.set(side * 7.62, 2.1, pz);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          pilasterInst.setMatrixAt(pIdx++, dummy.matrix);
         }
 
-        // Cascading green ivy vines hanging over top of the brick walls (photo-2.jpg!)
         if (i !== 7) {
           for (const iz of [-7, 8]) {
             const ivyTop = new THREE.Mesh(ivyBlobGeo, ivyMat);
@@ -565,39 +675,58 @@ export class World {
             seg.add(ivyTop, vine1, vine2);
           }
 
-          // Bright orange-and-white safety traffic cones along track curb (photo-2.jpg!)
           if ((i + (side > 0 ? 1 : 0)) % 2 === 0) {
-            for (const cz of [-6, 10]) {
-              const coneGroup = new THREE.Group();
-              coneGroup.position.set(side * 6.62, 0.42, cz);
-              const base = new THREE.Mesh(coneBaseGeo, coneOrangeMat);
-              base.position.y = 0.035;
-              const body = new THREE.Mesh(coneBodyGeo, coneOrangeMat);
-              body.position.y = 0.36;
-              body.castShadow = true;
-              const stripe = new THREE.Mesh(coneRingGeo, coneWhiteMat);
-              stripe.position.y = 0.4;
-              coneGroup.add(base, body, stripe);
-              seg.add(coneGroup);
-            }
+            conePositions.push([side * 6.62, 0.42, -6], [side * 6.62, 0.42, 10]);
           }
         }
       }
+      pilasterInst.instanceMatrix.needsUpdate = true;
+      seg.add(pilasterInst);
 
-      // 3. Gleaming 3D Steel Rails
+      // INSTANCED TRAFFIC CONES (all cones per segment batched into InstancedMeshes!)
+      if (conePositions.length > 0) {
+        const n = conePositions.length;
+        const cBaseInst = new THREE.InstancedMesh(coneBaseGeo, coneOrangeMat, n);
+        const cBodyInst = new THREE.InstancedMesh(coneBodyGeo, coneOrangeMat, n);
+        const cRingInst = new THREE.InstancedMesh(coneRingGeo, coneWhiteMat, n);
+        cBodyInst.castShadow = true;
+        for (let ci = 0; ci < n; ci++) {
+          const [cx, cy, cz] = conePositions[ci];
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(1, 1, 1);
+
+          dummy.position.set(cx, cy + 0.035, cz);
+          dummy.updateMatrix();
+          cBaseInst.setMatrixAt(ci, dummy.matrix);
+
+          dummy.position.set(cx, cy + 0.36, cz);
+          dummy.updateMatrix();
+          cBodyInst.setMatrixAt(ci, dummy.matrix);
+
+          dummy.position.set(cx, cy + 0.4, cz);
+          dummy.updateMatrix();
+          cRingInst.setMatrixAt(ci, dummy.matrix);
+        }
+        cBaseInst.instanceMatrix.needsUpdate = true;
+        cBodyInst.instanceMatrix.needsUpdate = true;
+        cRingInst.instanceMatrix.needsUpdate = true;
+        seg.add(cBaseInst, cBodyInst, cRingInst);
+      }
+
+      // 4. Gleaming Metallic Steel Rails (metalness 0.85, roughness 0.25)
       for (const lx of LANES) {
         for (const rOff of [-0.82, 0.82]) {
           const rBase = new THREE.Mesh(railBaseGeo, railBaseMat);
-          rBase.position.set(lx + rOff, 0.03, 0);
+          rBase.position.set(lx + rOff, 0.075, 0);
           seg.add(rBase);
 
           const rHead = new THREE.Mesh(railHeadGeo, railHeadMat);
-          rHead.position.set(lx + rOff, 0.095, 0);
+          rHead.position.set(lx + rOff, 0.13, 0);
           seg.add(rHead);
         }
       }
 
-      // 4. Clean Side Wall Streetlamps (NO sky-blocking overhead truss gantries!)
+      // 5. Side Wall Streetlamps
       if (i !== 7 && i % 2 === 1) {
         for (const side of [-1, 1]) {
           const post = new THREE.Mesh(lampPostGeo, steelDarkMat);
@@ -615,7 +744,7 @@ export class World {
         }
       }
 
-      // 5. Crisp Trackside Railway Signals (photo-2.jpg!)
+      // 6. Trackside Railway Signals
       if (i % 2 === 0 && i !== 7) {
         const sigSide = i % 4 === 0 ? -1 : 1;
         const sigZ = -SEGMENT_LENGTH * 0.3;
@@ -630,7 +759,7 @@ export class World {
         seg.add(sigPole, sigBox, rLight, gLight);
       }
 
-      // 6. Sunlit Stone Overpass Bridge (Segment 3) & Tunnel (Segment 7)
+      // 7. Sunlit Overpass Bridge (Segment 3) & Tunnel (Segment 7)
       if (i === 3) {
         const bridge = new THREE.Group();
         const deck = new THREE.Mesh(bridgeDeckGeo, concreteCapMat);
@@ -697,7 +826,7 @@ export class World {
         seg.add(tunnel);
       }
 
-      // 7. Lush Rounded Pixar Trees Peeking Over Graffiti Brick Walls (photo-2.jpg!)
+      // 8. Lush Rounded Pixar Trees Peeking Over Graffiti Brick Walls
       if (i !== 7) {
         for (const side of [-1, 1]) {
           const tz = (i % 2 === 0 ? -1 : 1) * 8.5;
@@ -735,7 +864,7 @@ export class World {
         }
       }
 
-      // 8. Colorful Street Clotheslines Spanning High Between Buildings (photo-2.jpg detail!)
+      // 9. Street Clotheslines Spanning High Between Buildings
       if (i === 1 || i === 5) {
         const lineY = 14.5;
         const wire = new THREE.Mesh(clotheslineGeo, steelDarkMat);
@@ -750,7 +879,7 @@ export class World {
         }
       }
 
-      // 9. User's Nano Banana Buildings + Rooftop Water Towers, Fire Escapes & Striped Awnings!
+      // 10. Stylized Buildings (Normal+Roughness PBR) + Water Towers, Fire Escapes & Striped Awnings
       for (const side of [-1, 1]) {
         for (let b = 0; b < 2; b++) {
           const bW = 8.0 + ((i * 3 + b * 5) % 4);
@@ -769,20 +898,17 @@ export class World {
           bMesh.receiveShadow = true;
           seg.add(bMesh);
 
-          // Cream architectural stone cornice parapet
           const parapet = new THREE.Mesh(unitBoxGeo, roofParapetMat);
           parapet.scale.set(bW + 0.65, 0.85, bD + 0.65);
           parapet.position.set(bx, bH + 0.4, bz);
           seg.add(parapet);
 
-          // 3D Striped Shop Awning jutting out above the brick wall level (photo-1 & photo-2!)
           const awMat = awningMats[(i + b + (side > 0 ? 1 : 0)) % awningMats.length];
           const awning = new THREE.Mesh(awningGeo, awMat);
           awning.position.set(innerFaceX - side * 0.55, 6.3, bz);
           awning.rotation.z = side * 0.36;
           seg.add(awning);
 
-          // 3D Black Iron Fire-Escape Balconies on alternating buildings (photo-2.jpg!)
           if ((i + b) % 2 === 0) {
             for (const fy of [9.6, 13.2]) {
               if (fy < bH - 1.5) {
@@ -801,7 +927,6 @@ export class World {
             }
           }
 
-          // Iconic Wooden Rooftop Water Tower (photo-2.jpg!)
           if ((i + b) % 3 === 0) {
             const wt = new THREE.Group();
             wt.position.set(bx - side * 1.1, bH + 0.8, bz - 1.2);
@@ -819,7 +944,6 @@ export class World {
             wt.add(tank, roof);
             seg.add(wt);
           } else {
-            // Rooftop HVAC + Satellite Dish (photo-2.jpg!)
             const hvac = new THREE.Mesh(hvacUnitGeo, hvacMat);
             hvac.position.set(bx - side * (bW * 0.15), bH + 1.3, bz + 1.2);
             seg.add(hvac);
@@ -889,6 +1013,7 @@ export class World {
     const pA = phases[idxA];
     const pB = phases[idxB];
 
+    // Sky top & exact horizon-matched linear THREE.Fog interpolation
     this._c1.setHex(pA.skyTop);
     this._c2.setHex(pB.skyTop);
     this.scene.background.copy(this._c1).lerp(this._c2, blend);
@@ -896,11 +1021,14 @@ export class World {
     this._c1.setHex(pA.skyFog);
     this._c2.setHex(pB.skyFog);
     this.scene.fog.color.copy(this._c1).lerp(this._c2, blend);
+    this.scene.fog.near = THREE.MathUtils.lerp(pA.fogNear, pB.fogNear, blend);
+    this.scene.fog.far = THREE.MathUtils.lerp(pA.fogFar, pB.fogFar, blend);
 
+    // Directional Sun & Hemisphere Bounce Lighting
     this._c1.setHex(pA.sunColor);
     this._c2.setHex(pB.sunColor);
     this.sunLight.color.copy(this._c1).lerp(this._c2, blend);
-    this.sunLight.intensity = THREE.MathUtils.lerp(pA.sunIntensity, pB.sunIntensity, blend) * 1.2;
+    this.sunLight.intensity = THREE.MathUtils.lerp(pA.sunIntensity, pB.sunIntensity, blend);
 
     this._c1.setHex(pA.hemiSky);
     this._c2.setHex(pB.hemiSky);
@@ -909,7 +1037,7 @@ export class World {
     this._c1.setHex(pA.hemiGround);
     this._c2.setHex(pB.hemiGround);
     this.hemiLight.groundColor.copy(this._c1).lerp(this._c2, blend);
-    this.hemiLight.intensity = THREE.MathUtils.lerp(pA.hemiIntensity, pB.hemiIntensity, blend) * 1.08;
+    this.hemiLight.intensity = THREE.MathUtils.lerp(pA.hemiIntensity, pB.hemiIntensity, blend);
 
     this.nightFactor = THREE.MathUtils.lerp(pA.nightFactor, pB.nightFactor, blend);
     if (this.nightFactor < 0.22) this.currentPhaseName = 'DAY';
@@ -917,29 +1045,29 @@ export class World {
     else this.currentPhaseName = 'NIGHT';
 
     const sunsetPeak = Math.sin(this.nightFactor * Math.PI);
-    this.scene.fog.density = 0.0044 + sunsetPeak * 0.0014 + this.nightFactor * 0.0009;
-    this.scene.environmentIntensity = THREE.MathUtils.lerp(0.72, 0.28, this.nightFactor);
-    this.renderer.toneMappingExposure = 1.15 + sunsetPeak * 0.04 - this.nightFactor * 0.08;
+    this.scene.environmentIntensity = THREE.MathUtils.lerp(0.65, 0.26, this.nightFactor);
+    // Calibrated ACESFilmic exposure: vibrant sunlit colors without clipping highlights
+    this.renderer.toneMappingExposure = 1.04 + sunsetPeak * 0.04 - this.nightFactor * 0.06;
 
-    this.rimLight.color.setHex(sunsetPeak > 0.4 ? 0xffa866 : this.nightFactor > 0.65 ? 0x72a8ff : 0xa8dbff);
-    this.rimLight.intensity = 0.4 + sunsetPeak * 0.22 + this.nightFactor * 0.16;
+    this.rimLight.color.setHex(sunsetPeak > 0.4 ? 0xffb880 : this.nightFactor > 0.65 ? 0x7baeff : 0xd6eeff);
+    this.rimLight.intensity = 0.48 + sunsetPeak * 0.16 - this.nightFactor * 0.12;
 
-    const sunElev = THREE.MathUtils.lerp(0.56, -0.14, this.nightFactor);
-    const sunAzim = THREE.MathUtils.lerp(0.32, 0.14, this.nightFactor);
-    this._sunDir.set(sunAzim, sunElev, -0.88).normalize();
+    // Sun positioned diagonally forward-right with shadow frustum focused ahead of player
+    const sunElev = THREE.MathUtils.lerp(0.54, -0.14, this.nightFactor);
+    const sunAzim = THREE.MathUtils.lerp(0.38, 0.16, this.nightFactor);
+    this._sunDir.set(sunAzim, sunElev, -0.78).normalize();
 
-    const lightHeight = this.nightFactor > 0.72 ? 32 : THREE.MathUtils.lerp(40, 17, sunsetPeak);
-    const lightX = (this.nightFactor > 0.72 ? -18 : 22) + playerPos.x * 0.45;
-    this.sunLight.position.set(lightX, lightHeight, 18);
-    this.sunLight.target.position.set(playerPos.x * 0.45, 0, -12);
+    const lightHeight = this.nightFactor > 0.72 ? 32 : THREE.MathUtils.lerp(38, 18, sunsetPeak);
+    const lightX = (this.nightFactor > 0.72 ? -18 : 24) + playerPos.x * 0.45;
+    this.sunLight.position.set(lightX, lightHeight, -10);
+    this.sunLight.target.position.set(playerPos.x * 0.45, 0, -18);
     this.sunLight.target.updateMatrixWorld();
 
-    // Update 3D Cartoon Clouds tint & gentle sky drift
     if (this.cloudMat) {
       this._c1.setHex(0xffffff);
       this._c2.setHex(sunsetPeak > 0.35 ? 0xffc899 : 0x263858);
       this.cloudMat.color.copy(this._c1).lerp(this._c2, Math.max(sunsetPeak * 0.65, this.nightFactor * 0.85));
-      this.cloudMat.emissiveIntensity = THREE.MathUtils.lerp(0.35, 0.04, this.nightFactor);
+      this.cloudMat.emissiveIntensity = THREE.MathUtils.lerp(0.28, 0.04, this.nightFactor);
     }
     if (this.clouds) {
       for (const c of this.clouds) {
@@ -950,8 +1078,9 @@ export class World {
     const u = this.skyMat.uniforms;
     u.uTime.value = this._elapsed;
     u.uNightFactor.value = this.nightFactor;
-    u.uTopColor.value.copy(this.scene.background).multiplyScalar(0.8);
-    u.uMidColor.value.copy(this.scene.background).lerp(this.scene.fog.color, 0.42);
+    u.uTopColor.value.copy(this.scene.background).multiplyScalar(0.84);
+    u.uMidColor.value.copy(this.scene.background).lerp(this.scene.fog.color, 0.45);
+    // Exact match between sky horizon & THREE.Fog color
     u.uHorizonColor.value.copy(this.scene.fog.color);
     u.uSunDir.value.copy(this._sunDir);
     u.uSunColor.value.copy(this.sunLight.color);
@@ -978,7 +1107,6 @@ export class World {
       m.emissiveIntensity = 0.04 + this.nightFactor * 0.92;
     }
 
-    // Camera Follow + Dynamic FOV + Shake
     const targetCamX = playerPos.x * 0.68;
     const targetCamY = isJetpack ? playerPos.y + 4.2 : Math.max(5.3, playerPos.y + 5.0);
     const targetCamZ = isJetpack ? 11.4 : 9.1;

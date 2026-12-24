@@ -1,6 +1,7 @@
+import * as THREE from 'three';
 import { LANES, PHYSICS } from './config.js';
 import {
-  createCoinMesh,
+  createCoinInstancedMesh,
   createHighBarrierMesh,
   createLowBarrierMesh,
   createPowerupMesh,
@@ -11,6 +12,7 @@ const SPAWN_HORIZON_Z = -185;
 const DESPAWN_Z = 22;
 const MOVING_TRAIN_ACTIVATE_Z = -80;
 const MOVING_TRAIN_EXTRA_SPEED = 14;
+const MAX_COINS = 256;
 
 function shuffleLanes() {
   const lanes = [0, 1, 2];
@@ -37,6 +39,19 @@ export class TrackSpawner {
     this._wasJetpack = false;
     this._lastSkyLane = 1;
     this.elapsedTime = 0;
+
+    // Single InstancedMesh for ALL coins (1 draw call, Curved-World enabled!)
+    this.coinInstancedMesh = createCoinInstancedMesh(this.textures, MAX_COINS);
+    this.coinInstancedMesh.count = 0;
+    this.coinInstancedMesh.frustumCulled = false;
+    this.scene.add(this.coinInstancedMesh);
+
+    // Pre-allocated scratch objects (zero per-frame allocations!)
+    this._coinMat4 = new THREE.Matrix4();
+    this._coinPos = new THREE.Vector3();
+    this._coinQuat = new THREE.Quaternion();
+    this._coinScale = new THREE.Vector3(1, 1, 1);
+    this._coinAxisY = new THREE.Vector3(0, 1, 0);
   }
 
   _removeMesh(mesh) {
@@ -48,10 +63,21 @@ export class TrackSpawner {
   }
 
   removeCoinAt(index) {
-    const c = this.coins[index];
-    if (!c) return;
-    this._removeMesh(c.mesh);
+    if (index < 0 || index >= this.coins.length) return;
     this.coins.splice(index, 1);
+  }
+
+  syncCoinInstances() {
+    const count = Math.min(this.coins.length, MAX_COINS);
+    for (let i = 0; i < count; i++) {
+      const c = this.coins[i];
+      this._coinPos.set(c.x, c.y, c.z);
+      this._coinQuat.setFromAxisAngle(this._coinAxisY, c.rotY);
+      this._coinMat4.compose(this._coinPos, this._coinQuat, this._coinScale);
+      this.coinInstancedMesh.setMatrixAt(i, this._coinMat4);
+    }
+    this.coinInstancedMesh.count = count;
+    this.coinInstancedMesh.instanceMatrix.needsUpdate = true;
   }
 
   removePowerupAt(index) {
@@ -68,15 +94,16 @@ export class TrackSpawner {
         this.removeCoinAt(i);
       }
     }
+    this.syncCoinInstances();
   }
 
   reset() {
     for (const o of this.obstacles) this._removeMesh(o.mesh);
-    for (const c of this.coins) this._removeMesh(c.mesh);
     for (const p of this.powerups) this._removeMesh(p.mesh);
     this.obstacles = [];
     this.coins = [];
     this.powerups = [];
+    this.syncCoinInstances();
     this.nextChunkZ = -34;
     this.chunksSpawned = 0;
     this.powerupCooldown = 2;
@@ -120,7 +147,7 @@ export class TrackSpawner {
       o.z += moveSpeed * dt;
       o.mesh.position.z = o.z;
 
-      // Brighten train headlights dynamically at night (uses beamIsMoving so shared beamMatMoving/beamMatStatic stay consistent)
+      // Brighten train headlights dynamically at night
       if (o.beamMat) {
         const baseOp = o.beamIsMoving ? 0.24 : 0.06;
         o.beamMat.opacity = baseOp + nightFactor * (o.beamIsMoving ? 0.34 : 0.22);
@@ -138,8 +165,7 @@ export class TrackSpawner {
     for (let i = this.coins.length - 1; i >= 0; i--) {
       const c = this.coins[i];
       c.z += speed * dt;
-      c.mesh.position.z = c.z;
-      c.mesh.rotation.y += dt * 3.6;
+      c.rotY += dt * 3.6;
       if (c.z > DESPAWN_Z) {
         this.removeCoinAt(i);
       }
@@ -327,15 +353,13 @@ export class TrackSpawner {
   }
 
   _spawnCoin(laneIdx, z, y = 1.05, isSky = false) {
-    const mesh = createCoinMesh(this.textures);
-    mesh.position.set(LANES[laneIdx], y, z);
-    this.scene.add(mesh);
+    if (this.coins.length >= MAX_COINS) return;
     this.coins.push({
       x: LANES[laneIdx],
       y,
       z,
+      rotY: (z * 0.15) % (Math.PI * 2),
       isSky,
-      mesh,
     });
   }
 

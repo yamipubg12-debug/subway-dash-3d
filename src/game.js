@@ -736,11 +736,9 @@ export class SubwayGame {
     for (let i = this.spawner.coins.length - 1; i >= 0; i--) {
       const c = this.spawner.coins[i];
       if (magnetOn && c.z > -16 && c.z < 5) {
-        // Pull coin smoothly toward player!
         c.x = THREE.MathUtils.lerp(c.x, px, pullXY);
         c.y = THREE.MathUtils.lerp(c.y, py, pullXY);
         c.z = THREE.MathUtils.lerp(c.z, 0, pullZ);
-        c.mesh.position.set(c.x, c.y, c.z);
       }
 
       const dx = c.x - px;
@@ -750,10 +748,13 @@ export class SubwayGame {
         this.runCoins += 1;
         this.score += 15 * totalMult;
         this.audio.playCoin();
-        this.particles.burst(c.mesh.position, 0xffd43b, 5, 5);
+        this._tmpVec.set(c.x, c.y, c.z);
+        this.particles.burst(this._tmpVec, 0xffd43b, 5, 5);
         this.spawner.removeCoinAt(i);
       }
     }
+
+    this.spawner.syncCoinInstances();
   }
 
   _checkPowerups() {

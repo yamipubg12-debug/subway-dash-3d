@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { CHARACTERS, HOVERBOARDS, PHYSICS } from './config.js';
-import { applyCurvedWorld, applyCurvedWorldToObject } from './curvedWorld.js';
-import { cloneRiggedGLTF } from './models.js';
+import { applyCurvedWorld } from './curvedWorld.js';
+import { createRiggedAnimator, prepareRiggedGLB } from './models.js';
 
 // --- Shared Soft Ground Contact Shadow Texture ---
 let _softShadowTex = null;
@@ -12,9 +12,9 @@ function getSoftShadowTexture() {
   canvas.height = 128;
   const ctx = canvas.getContext('2d');
   const g = ctx.createRadialGradient(64, 64, 6, 64, 64, 62);
-  g.addColorStop(0, 'rgba(0,0,0,0.58)');
-  g.addColorStop(0.5, 'rgba(0,0,0,0.28)');
-  g.addColorStop(1, 'rgba(0,0,0,0)');
+  g.addColorStop(0, 'rgba(24,18,12,0.58)');
+  g.addColorStop(0.5, 'rgba(24,18,12,0.28)');
+  g.addColorStop(1, 'rgba(24,18,12,0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 128, 128);
   _softShadowTex = new THREE.CanvasTexture(canvas);
@@ -40,44 +40,8 @@ function disposeHierarchy(root, skipResources = null) {
   for (const m of mats) m.dispose();
 }
 
-function findClip(clips, names) {
-  for (const name of names) {
-    const exact = clips.find((c) => c.name.toLowerCase() === name.toLowerCase());
-    if (exact) return exact;
-  }
-  for (const name of names) {
-    const partial = clips.find((c) => c.name.toLowerCase().includes(name.toLowerCase()));
-    if (partial) return partial;
-  }
-  return clips[0] || null;
-}
-
-function wrapAndNormalizeModel(modelRoot, targetHeight, yawOffset = 0) {
-  const holder = new THREE.Group();
-  const inner = new THREE.Group();
-  inner.add(modelRoot);
-  inner.rotation.y = yawOffset;
-  holder.add(inner);
-
-  holder.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(inner);
-  const size = new THREE.Vector3();
-  box.getSize(size);
-
-  if (size.y > 0.001) {
-    const s = targetHeight / size.y;
-    inner.scale.multiplyScalar(s);
-    holder.updateMatrixWorld(true);
-    const box2 = new THREE.Box3().setFromObject(inner);
-    inner.position.y -= box2.min.y;
-  }
-
-  applyCurvedWorldToObject(holder);
-  return { holder, inner };
-}
-
 // =============================================================================
-// 1. RUNNER ENTITY (Pixar-Styled Street Surfer matching photo-3.jpg + GLB Bot for Yutani!)
+// 1. RUNNER ENTITY (Rigged GLB Ready for All Characters + Pixar Procedural Fallback)
 // =============================================================================
 export class RunnerEntity {
   constructor(characterId = 'jake', boardId = 'classic', models = null, textures = null) {
@@ -92,10 +56,7 @@ export class RunnerEntity {
     this.rollVisualAngle = 0;
     this.stumbleTimer = 0;
 
-    // Optional GLB animation state (used for Yutani RobotExpressive or custom uploaded GLBs)
-    this.mixer = null;
-    this.actions = {};
-    this.activeActionName = null;
+    this.animator = null;
     this.useGLB = false;
 
     this._buildCharacter(characterId);
@@ -103,12 +64,10 @@ export class RunnerEntity {
   }
 
   _buildCharacter(characterId) {
-    if (this.mixer) {
-      this.mixer.stopAllAction();
-      this.mixer = null;
+    if (this.animator) {
+      this.animator.dispose();
+      this.animator = null;
     }
-    this.actions = {};
-    this.activeActionName = null;
     this.useGLB = false;
     this._superShoeGlows = [];
 
@@ -122,58 +81,59 @@ export class RunnerEntity {
     const cfg = CHARACTERS.find((c) => c.id === characterId) || CHARACTERS[0];
     const C = cfg.colors;
 
-    // Soft Gaussian ground contact shadow (curved with world!)
+    // Grounded soft radial blob shadow tracking track & train roof height below player
     const shadowMat = applyCurvedWorld(
       new THREE.MeshBasicMaterial({
-        map: getSoftShadowTexture(),
+        map: this.textures?.shadowBlob || getSoftShadowTexture(),
         transparent: true,
-        opacity: 0.85,
+        opacity: 0.88,
         depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
       })
     );
-    this.shadowDisc = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 1.5), shadowMat);
+    this.shadowMat = shadowMat;
+    this.shadowDisc = new THREE.Mesh(new THREE.PlaneGeometry(1.55, 1.55), shadowMat);
     this.shadowDisc.rotation.x = -Math.PI / 2;
-    this.shadowDisc.position.y = 0.035;
+    this.shadowDisc.position.y = 0.04;
+    this.shadowDisc.renderOrder = 2;
     this.bodyRoot.add(this.shadowDisc);
 
     // Character rig pivot
     this.rig = new THREE.Group();
     this.bodyRoot.add(this.rig);
 
-    // Yutani uses the expressive rigged cartoon RobotExpressive.glb!
-    if (characterId === 'yutani' && this.models?.runnerBot) {
-      const cloned = cloneRiggedGLTF(this.models.runnerBot);
-      if (cloned) {
-        this.useGLB = true;
-        const { root, animations } = cloned;
-        const hoodieCol = new THREE.Color(C.hoodie);
-        const pantsCol = new THREE.Color(C.pants);
-        root.traverse((obj) => {
-          if (!obj.isMesh || !obj.material) return;
-          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-          for (const m of mats) {
-            const mName = (m.name || '').toLowerCase();
-            if (mName.includes('main')) {
-              m.color.copy(hoodieCol);
-              m.roughness = 0.35;
-            } else if (mName.includes('grey') || mName.includes('gray')) {
-              m.color.copy(pantsCol);
-              m.roughness = 0.45;
+    // Automatically load rigged `.glb` if configured for this character (Jake, Yutani, etc.)
+    const gltf = this.models?.[characterId] || null;
+    if (gltf) {
+      const isYutaniBot = characterId === 'yutani';
+      const hoodieCol = isYutaniBot ? new THREE.Color(C.hoodie) : null;
+      const pantsCol = isYutaniBot ? new THREE.Color(C.pants) : null;
+
+      const prepared = prepareRiggedGLB(gltf, {
+        targetHeight: 1.9,
+        yawOffset: Math.PI,
+        castShadow: true,
+        receiveShadow: true,
+        onMaterial: isYutaniBot
+          ? (m) => {
+              const mName = (m.name || '').toLowerCase();
+              if (mName.includes('main')) {
+                m.color.copy(hoodieCol);
+                m.roughness = 0.38;
+              } else if (mName.includes('grey') || mName.includes('gray')) {
+                m.color.copy(pantsCol);
+                m.roughness = 0.48;
+              }
             }
-          }
-        });
-        const { holder } = wrapAndNormalizeModel(root, 1.88, Math.PI);
-        this.rig.add(holder);
-        this.mixer = new THREE.AnimationMixer(root);
-        const idleClip = findClip(animations, ['Idle', 'Standing']);
-        const runClip = findClip(animations, ['Running', 'Run']);
-        const jumpClip = findClip(animations, ['Jump', 'WalkJump']);
-        const rollClip = findClip(animations, ['Sitting', 'Idle']);
-        if (idleClip) this.actions.idle = this.mixer.clipAction(idleClip);
-        if (runClip) this.actions.run = this.mixer.clipAction(runClip);
-        if (jumpClip) this.actions.jump = this.mixer.clipAction(jumpClip);
-        if (rollClip) this.actions.roll = this.mixer.clipAction(rollClip);
-        this._playAction('idle', 0.01);
+          : null,
+      });
+
+      if (prepared) {
+        this.useGLB = true;
+        this.rig.add(prepared.holder);
+        this.animator = createRiggedAnimator(prepared.root, prepared.animations);
+        this.animator.play('idle', 0.01);
         return;
       }
     }
@@ -472,15 +432,6 @@ export class RunnerEntity {
     this.rig.add(this.leftLeg, this.rightLeg);
   }
 
-  _playAction(name, fadeSeconds = 0.14) {
-    if (this.activeActionName === name || !this.actions[name]) return;
-    const next = this.actions[name];
-    const prev = this.activeActionName ? this.actions[this.activeActionName] : null;
-    next.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
-    if (prev && prev !== next) prev.crossFadeTo(next, fadeSeconds, false);
-    this.activeActionName = name;
-  }
-
   _buildPowerupRigs(boardId) {
     // 1. Twin-Thruster Paint Jetpack Rig
     this.jetpackRig = new THREE.Group();
@@ -620,10 +571,14 @@ export class RunnerEntity {
       playerY,
     } = state;
 
+    // Grounded soft radial blob shadow tracking ground or train roof height directly below player
     const heightAboveGround = Math.max(0, playerY - groundY);
-    this.shadowDisc.position.y = -heightAboveGround + 0.035;
-    const sScale = Math.max(0.32, 1 - heightAboveGround * 0.075);
+    this.shadowDisc.position.y = -heightAboveGround + 0.04;
+    const sScale = Math.max(0.3, 1 - heightAboveGround * 0.08);
     this.shadowDisc.scale.set(sScale, sScale, 1);
+    if (this.shadowMat) {
+      this.shadowMat.opacity = Math.max(0.18, 0.88 - heightAboveGround * 0.1);
+    }
 
     this.jetpackRig.visible = isJetpack;
     this.boardRig.visible = hasHoverboard && !isJetpack;
@@ -638,59 +593,82 @@ export class RunnerEntity {
     this.bodyRoot.rotation.z = THREE.MathUtils.lerp(this.bodyRoot.rotation.z, targetBank, Math.min(1, dt * 14));
 
     let stumbleZ = 0;
-    if (this.stumbleTimer > 0) {
+    const isStumbling = this.stumbleTimer > 0;
+    if (isStumbling) {
       this.stumbleTimer = Math.max(0, this.stumbleTimer - dt);
       stumbleZ = Math.sin(this.stumbleTimer * 35) * 0.24;
     }
 
-    // GLB Robot animation branch (Yutani)
-    if (this.useGLB) {
+    // Rigged GLB Character Animation Branch (Run / Jump / Roll / Stumble / Idle cross-fades)
+    if (this.useGLB && this.animator) {
       if (!isPlaying) {
         this.rig.position.set(0, 0, 0);
         this.rig.scale.set(1, 1, 1);
         this.rig.rotation.set(0, Math.PI + Math.sin(this.animTime * 1.4) * 0.22, 0);
-        this._playAction('idle', 0.2);
-        if (this.mixer) this.mixer.update(dt);
+        this.animator.play('idle', 0.2, 1.0);
+        this.animator.update(dt);
         return;
       }
+
       const targetYaw = hasHoverboard && !isJetpack ? 0.65 : 0;
       this.rig.rotation.y = THREE.MathUtils.lerp(this.rig.rotation.y, targetYaw, Math.min(1, dt * 12));
+
       if (isJetpack) {
         this.rig.position.y = 0.1 + Math.sin(this.animTime * 14) * 0.12;
         this.rig.rotation.x = -0.42;
         this.rig.rotation.z = stumbleZ;
-        this._playAction('idle', 0.16);
-        if (this.mixer) this.mixer.update(dt * 0.8);
-        for (const fl of this.jetFlames) fl.scale.set(0.9 + Math.random() * 0.22, 0.72 + Math.random() * 0.65, 0.9 + Math.random() * 0.22);
+        this.rig.scale.set(1, 1, 1);
+        this.animator.play('idle', 0.16, 0.85);
+        this.animator.update(dt);
+        for (const fl of this.jetFlames) {
+          fl.scale.set(0.9 + Math.random() * 0.22, 0.72 + Math.random() * 0.65, 0.9 + Math.random() * 0.22);
+        }
         return;
       }
+
       if (isRolling) {
         this.rig.position.y = 0.04;
         this.rig.scale.set(1.04, 0.56, 1.04);
-        this._playAction('roll', 0.08);
-        if (this.mixer) this.mixer.update(dt * 1.4);
+        this.animator.play('roll', 0.08, 1.4);
+        this.animator.update(dt);
         return;
       }
+
       this.rig.scale.set(1, 1, 1);
+
       if (hasHoverboard) {
         const bob = Math.sin(this.animTime * 10) * 0.07;
         this.rig.position.y = 0.26 + bob;
         this.boardRig.position.y = 0.22 + bob;
         this.boardRig.rotation.z = targetBank * 0.65;
-        this._playAction('idle', 0.14);
-        if (this.mixer) this.mixer.update(dt);
+        this.rig.rotation.x = isGrounded ? 0.06 : -0.14;
+        this.rig.rotation.z = stumbleZ;
+        this.animator.play(isStumbling ? 'stumble' : 'idle', 0.14, 1.0);
+        this.animator.update(dt);
         return;
       }
+
+      if (isStumbling) {
+        this.rig.position.y = 0;
+        this.rig.rotation.x = 0.1;
+        this.rig.rotation.z = stumbleZ;
+        this.animator.play('stumble', 0.08, 1.35);
+        this.animator.update(dt);
+        return;
+      }
+
       if (!isGrounded) {
         this.rig.position.y = 0.05;
-        this._playAction('jump', 0.1);
-        if (this.mixer) this.mixer.update(dt * 1.15);
+        this.rig.rotation.x = -0.12;
+        this.rig.rotation.z = 0;
+        this.animator.play('jump', 0.1, 1.15);
       } else {
         this.rig.position.y = 0;
         this.rig.rotation.x = 0.12;
-        this._playAction('run', 0.12);
-        if (this.mixer) this.mixer.update(dt * THREE.MathUtils.clamp(speed / 16.5, 1.15, 2.55));
+        this.rig.rotation.z = 0;
+        this.animator.play('run', 0.12, THREE.MathUtils.clamp(speed / 16.5, 1.15, 2.55));
       }
+      this.animator.update(dt);
       return;
     }
 
@@ -813,159 +791,165 @@ export class ChaserEntity {
     this.animTime = 0;
     this.distanceBehind = 3.2;
 
+    this.guardAnimator = null;
+    this.dogAnimator = null;
+
     const shadowMat = applyCurvedWorld(
       new THREE.MeshBasicMaterial({
-        map: getSoftShadowTexture(),
+        map: this.textures?.shadowBlob || getSoftShadowTexture(),
         transparent: true,
         opacity: 0.85,
         depthWrite: false,
       })
     );
 
-    // --- Chunky Pixar Mustache Inspector Guard (Matching photo-4.jpg!) ---
-    this.guard = new THREE.Group();
-    const uniformMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0x263959, roughness: 0.68, metalness: 0.06 }));
-    const shirtMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0x7db3e8, roughness: 0.62 }));
-    const skinMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0xf2be92, roughness: 0.62 }));
-    const noseMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0xe89c78, roughness: 0.58 }));
-    const badgeMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0xf5bf24, metalness: 0.88, roughness: 0.18 }));
-    const leatherMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0x5c3620, roughness: 0.62 }));
-    const darkMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0x161d28, roughness: 0.5, metalness: 0.25 }));
-    const mustacheMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0x3b2112, roughness: 0.82 }));
-    const silverMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0xdbe4ee, metalness: 0.88, roughness: 0.2 }));
-
     const gShadow = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 1.7), shadowMat);
     gShadow.rotation.x = -Math.PI / 2;
     gShadow.position.y = 0.035;
     this.group.add(gShadow);
 
-    // Chunky barrel-chested Inspector torso (photo-4.jpg silhouette!)
-    const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.42, 0.44, 10, 16), uniformMat);
-    torso.scale.set(1.2, 1.0, 0.9);
-    torso.position.y = 1.44;
-    torso.castShadow = true;
+    // --- Inspector Guard (Rigged GLB if provided, else sculpted Pixar Mustache Inspector) ---
+    this.guard = new THREE.Group();
+    const guardGltf = this.models?.guard || null;
+    const preparedGuard = guardGltf
+      ? prepareRiggedGLB(guardGltf, { targetHeight: 2.08, yawOffset: Math.PI, castShadow: true, receiveShadow: true })
+      : null;
 
-    const collarShirt = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.24, 0.14), shirtMat);
-    collarShirt.position.set(0, 1.78, -0.32);
-    const tie = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.34, 0.06), darkMat);
-    tie.position.set(0, 1.62, -0.38);
+    const badgeMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0xf5bf24, metalness: 0.88, roughness: 0.18 }));
+    const darkMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0x161d28, roughness: 0.5, metalness: 0.25 }));
 
-    // Brass jacket buttons + gold police shield badge
-    for (const by of [1.56, 1.42, 1.28]) {
-      const btn = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 6), badgeMat);
-      btn.position.set(0, by, -0.38);
-      this.guard.add(btn);
+    if (preparedGuard) {
+      this.guard.add(preparedGuard.holder);
+      this.guardAnimator = createRiggedAnimator(preparedGuard.root, preparedGuard.animations);
+      this.guardAnimator.play('idle', 0.01);
+    } else {
+      const uniformMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0x263959, roughness: 0.68, metalness: 0.06 }));
+      const shirtMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0x7db3e8, roughness: 0.62 }));
+      const noseMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0xe89c78, roughness: 0.58 }));
+      const leatherMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0x5c3620, roughness: 0.62 }));
+      const mustacheMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0x3b2112, roughness: 0.82 }));
+      const silverMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0xdbe4ee, metalness: 0.88, roughness: 0.2 }));
+
+      const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.42, 0.44, 10, 16), uniformMat);
+      torso.scale.set(1.2, 1.0, 0.9);
+      torso.position.y = 1.44;
+      torso.castShadow = true;
+
+      const collarShirt = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.24, 0.14), shirtMat);
+      collarShirt.position.set(0, 1.78, -0.32);
+      const tie = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.34, 0.06), darkMat);
+      tie.position.set(0, 1.62, -0.38);
+
+      for (const by of [1.56, 1.42, 1.28]) {
+        const btn = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 6), badgeMat);
+        btn.position.set(0, by, -0.38);
+        this.guard.add(btn);
+      }
+      const badge = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.075, 0.04, 6), badgeMat);
+      badge.rotation.x = Math.PI / 2;
+      badge.position.set(0.24, 1.68, -0.36);
+
+      const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.13, 16), leatherMat);
+      belt.scale.set(1.12, 1, 0.88);
+      belt.position.y = 1.04;
+      const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.11, 0.08), badgeMat);
+      buckle.position.set(0, 1.04, -0.4);
+      for (const px of [-0.36, 0.36]) {
+        const pouch = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.16, 0.11), leatherMat);
+        pouch.position.set(px, 1.02, -0.3);
+        this.guard.add(pouch);
+      }
+      const radio = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.22, 0.09), darkMat);
+      radio.position.set(-0.46, 1.08, -0.05);
+      const radioAnt = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.2, 6), darkMat);
+      radioAnt.position.set(-0.46, 1.26, -0.05);
+
+      const guardHeadMat = applyCurvedWorld(
+        new THREE.MeshStandardMaterial({
+          map: this.textures?.guardFace || null,
+          color: this.textures?.guardFace ? 0xffffff : 0xf2be92,
+          roughness: 0.6,
+        })
+      );
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.31, 18, 14), guardHeadMat);
+      head.rotation.y = Math.PI / 2;
+      head.scale.set(1.02, 1.04, 0.98);
+      head.position.y = 2.16;
+      head.castShadow = true;
+
+      const gNose = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 8), noseMat);
+      gNose.scale.set(1.15, 0.85, 0.95);
+      gNose.position.set(0, 2.13, -0.3);
+
+      const mustL = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.13, 6, 8), mustacheMat);
+      mustL.position.set(-0.085, 2.04, -0.29);
+      mustL.rotation.set(0, 0.18, 1.32);
+      const mustR = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.13, 6, 8), mustacheMat);
+      mustR.position.set(0.085, 2.04, -0.29);
+      mustR.rotation.set(0, -0.18, -1.32);
+
+      const capCrown = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.29, 0.2, 16), uniformMat);
+      capCrown.position.y = 2.46;
+      const capBand = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.08, 16), darkMat);
+      capBand.position.y = 2.36;
+      const capBrim = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.045, 0.28), darkMat);
+      capBrim.position.set(0, 2.33, -0.3);
+      capBrim.rotation.x = 0.16;
+      const capEmblem = new THREE.Mesh(new THREE.OctahedronGeometry(0.065), badgeMat);
+      capEmblem.position.set(0, 2.46, -0.31);
+
+      const gLegGeo = new THREE.CapsuleGeometry(0.155, 0.54, 8, 12);
+      const bootGeo = new THREE.BoxGeometry(0.28, 0.22, 0.46);
+      const buildGuardLeg = (sx) => {
+        const grp = new THREE.Group();
+        grp.position.set(sx, 0.96, 0);
+        const legM = new THREE.Mesh(gLegGeo, uniformMat);
+        legM.position.y = -0.39;
+        legM.castShadow = true;
+        const boot = new THREE.Mesh(bootGeo, darkMat);
+        boot.position.set(0, -0.82, -0.06);
+        grp.add(legM, boot);
+        return grp;
+      };
+      this.gLeftLeg = buildGuardLeg(-0.23);
+      this.gRightLeg = buildGuardLeg(0.23);
+
+      const gArmGeo = new THREE.CapsuleGeometry(0.125, 0.44, 8, 10);
+      const gHandGeo = new THREE.SphereGeometry(0.105, 8, 8);
+      const buildGuardArm = (sx) => {
+        const grp = new THREE.Group();
+        grp.position.set(sx, 1.74, 0);
+        const armM = new THREE.Mesh(gArmGeo, uniformMat);
+        armM.position.y = -0.28;
+        armM.castShadow = true;
+        const glove = new THREE.Mesh(gHandGeo, darkMat);
+        glove.position.y = -0.58;
+        grp.add(armM, glove);
+        return grp;
+      };
+      this.gLeftArm = buildGuardArm(-0.58);
+      this.gRightArm = buildGuardArm(0.58);
+
+      const torchBody = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.048, 0.46, 10), silverMat);
+      torchBody.rotation.x = Math.PI / 2;
+      torchBody.position.set(0, -0.58, -0.22);
+      const torchLens = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.075, 0.06, 0.06, 10),
+        applyCurvedWorld(new THREE.MeshBasicMaterial({ color: 0xfff8c4 }))
+      );
+      torchLens.rotation.x = Math.PI / 2;
+      torchLens.position.set(0, -0.58, -0.47);
+      this.gRightArm.add(torchBody, torchLens);
+
+      this.guard.add(
+        torso, collarShirt, tie, badge, belt, buckle, radio, radioAnt,
+        head, gNose, mustL, mustR, capCrown, capBand, capBrim, capEmblem,
+        this.gLeftLeg, this.gRightLeg, this.gLeftArm, this.gRightArm
+      );
     }
-    const badge = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.075, 0.04, 6), badgeMat);
-    badge.rotation.x = Math.PI / 2;
-    badge.position.set(0.24, 1.68, -0.36);
-
-    // Brown leather utility belt + pouches + brass buckle + keys + radio (photo-4.jpg!)
-    const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.13, 16), leatherMat);
-    belt.scale.set(1.12, 1, 0.88);
-    belt.position.y = 1.04;
-    const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.11, 0.08), badgeMat);
-    buckle.position.set(0, 1.04, -0.4);
-    for (const px of [-0.36, 0.36]) {
-      const pouch = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.16, 0.11), leatherMat);
-      pouch.position.set(px, 1.02, -0.3);
-      this.guard.add(pouch);
-    }
-    const radio = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.22, 0.09), darkMat);
-    radio.position.set(-0.46, 1.08, -0.05);
-    const radioAnt = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.2, 6), darkMat);
-    radioAnt.position.set(-0.46, 1.26, -0.05);
-
-    // Expressive Pixar Inspector Head + Bulbous Rosy Nose + Bushy Handlebar Mustache!
-    const guardHeadMat = applyCurvedWorld(
-      new THREE.MeshStandardMaterial({
-        map: this.textures?.guardFace || null,
-        color: this.textures?.guardFace ? 0xffffff : 0xf2be92,
-        roughness: 0.6,
-      })
-    );
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.31, 18, 14), guardHeadMat);
-    head.rotation.y = Math.PI / 2; // Align painted angry eyes & eyebrows straight toward -Z
-    head.scale.set(1.02, 1.04, 0.98);
-    head.position.y = 2.16;
-    head.castShadow = true;
-
-    const gNose = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 8), noseMat);
-    gNose.scale.set(1.15, 0.85, 0.95);
-    gNose.position.set(0, 2.13, -0.3);
-
-    // Thick curved handlebar mustache (2 sculpted halves!)
-    const mustL = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.13, 6, 8), mustacheMat);
-    mustL.position.set(-0.085, 2.04, -0.29);
-    mustL.rotation.set(0, 0.18, 1.32);
-    const mustR = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.13, 6, 8), mustacheMat);
-    mustR.position.set(0.085, 2.04, -0.29);
-    mustR.rotation.set(0, -0.18, -1.32);
-
-    // Peaked Police Cap with Gold Emblem
-    const capCrown = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.29, 0.2, 16), uniformMat);
-    capCrown.position.y = 2.46;
-    const capBand = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.08, 16), darkMat);
-    capBand.position.y = 2.36;
-    const capBrim = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.045, 0.28), darkMat);
-    capBrim.position.set(0, 2.33, -0.3);
-    capBrim.rotation.x = 0.16;
-    const capEmblem = new THREE.Mesh(new THREE.OctahedronGeometry(0.065), badgeMat);
-    capEmblem.position.set(0, 2.46, -0.31);
-
-    // Sturdy Legs + Black Boots
-    const gLegGeo = new THREE.CapsuleGeometry(0.155, 0.54, 8, 12);
-    const bootGeo = new THREE.BoxGeometry(0.28, 0.22, 0.46);
-    const buildGuardLeg = (sx) => {
-      const grp = new THREE.Group();
-      grp.position.set(sx, 0.96, 0);
-      const legM = new THREE.Mesh(gLegGeo, uniformMat);
-      legM.position.y = -0.39;
-      legM.castShadow = true;
-      const boot = new THREE.Mesh(bootGeo, darkMat);
-      boot.position.set(0, -0.82, -0.06);
-      grp.add(legM, boot);
-      return grp;
-    };
-    this.gLeftLeg = buildGuardLeg(-0.23);
-    this.gRightLeg = buildGuardLeg(0.23);
-
-    // Sturdy Arms + Fingerless Gloves + Glowing Silver Flashlight
-    const gArmGeo = new THREE.CapsuleGeometry(0.125, 0.44, 8, 10);
-    const gHandGeo = new THREE.SphereGeometry(0.105, 8, 8);
-    const buildGuardArm = (sx) => {
-      const grp = new THREE.Group();
-      grp.position.set(sx, 1.74, 0);
-      const armM = new THREE.Mesh(gArmGeo, uniformMat);
-      armM.position.y = -0.28;
-      armM.castShadow = true;
-      const glove = new THREE.Mesh(gHandGeo, darkMat);
-      glove.position.y = -0.58;
-      grp.add(armM, glove);
-      return grp;
-    };
-    this.gLeftArm = buildGuardArm(-0.58);
-    this.gRightArm = buildGuardArm(0.58);
-
-    const torchBody = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.048, 0.46, 10), silverMat);
-    torchBody.rotation.x = Math.PI / 2;
-    torchBody.position.set(0, -0.58, -0.22);
-    const torchLens = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.075, 0.06, 0.06, 10),
-      applyCurvedWorld(new THREE.MeshBasicMaterial({ color: 0xfff8c4 }))
-    );
-    torchLens.rotation.x = Math.PI / 2;
-    torchLens.position.set(0, -0.58, -0.47);
-    this.gRightArm.add(torchBody, torchLens);
-
-    this.guard.add(
-      torso, collarShirt, tie, badge, belt, buckle, radio, radioAnt,
-      head, gNose, mustL, mustR, capCrown, capBand, capBrim, capEmblem,
-      this.gLeftLeg, this.gRightLeg, this.gLeftArm, this.gRightArm
-    );
     this.group.add(this.guard);
 
-    // --- Adorable Chunky Pixar Bulldog (Matching photo-4.jpg!) ---
+    // --- Bulldog (Rigged GLB if provided, else sculpted Pixar Bulldog) ---
     this.dog = new THREE.Group();
     this.dog.position.set(1.16, 0, 0.25);
 
@@ -974,104 +958,108 @@ export class ChaserEntity {
     dShadow.position.set(1.16, 0.035, 0.25);
     this.group.add(dShadow);
 
-    const dogTan = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0xc27b3a, roughness: 0.78 }));
-    const dogCream = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0xf5e9d6, roughness: 0.8 }));
-    const dogEarMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0x8f5022, roughness: 0.82 }));
-    const collarMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.48 }));
-    const tongueMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0xf47290, roughness: 0.4 }));
-    const whiteEyeMat = applyCurvedWorld(new THREE.MeshBasicMaterial({ color: 0xffffff }));
-    const pupilMat = applyCurvedWorld(new THREE.MeshBasicMaterial({ color: 0x1a120b }));
+    const dogGltf = this.models?.bulldog || null;
+    const preparedDog = dogGltf
+      ? prepareRiggedGLB(dogGltf, { targetHeight: 0.92, yawOffset: Math.PI, castShadow: true, receiveShadow: true })
+      : null;
 
-    // Stocky bulldog barrel torso + cream chest patch
-    const dogBody = new THREE.Mesh(new THREE.CapsuleGeometry(0.28, 0.44, 10, 14), dogTan);
-    dogBody.rotation.x = Math.PI / 2;
-    dogBody.scale.set(1.12, 1.0, 0.96);
-    dogBody.position.y = 0.52;
-    dogBody.castShadow = true;
+    if (preparedDog) {
+      this.dog.add(preparedDog.holder);
+      this.dogAnimator = createRiggedAnimator(preparedDog.root, preparedDog.animations);
+      this.dogAnimator.play('idle', 0.01);
+    } else {
+      const dogTan = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0xc27b3a, roughness: 0.78 }));
+      const dogCream = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0xf5e9d6, roughness: 0.8 }));
+      const dogEarMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0x8f5022, roughness: 0.82 }));
+      const collarMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.48 }));
+      const tongueMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0xf47290, roughness: 0.4 }));
+      const whiteEyeMat = applyCurvedWorld(new THREE.MeshBasicMaterial({ color: 0xffffff }));
+      const pupilMat = applyCurvedWorld(new THREE.MeshBasicMaterial({ color: 0x1a120b }));
 
-    const dogChest = new THREE.Mesh(new THREE.SphereGeometry(0.26, 12, 10), dogCream);
-    dogChest.position.set(0, 0.48, -0.26);
+      const dogBody = new THREE.Mesh(new THREE.CapsuleGeometry(0.28, 0.44, 10, 14), dogTan);
+      dogBody.rotation.x = Math.PI / 2;
+      dogBody.scale.set(1.12, 1.0, 0.96);
+      dogBody.position.y = 0.52;
+      dogBody.castShadow = true;
 
-    // Thick Red Leather Collar + Gleaming Gold Dog Tag (photo-4.jpg!)
-    const dogCollar = new THREE.Mesh(new THREE.TorusGeometry(0.23, 0.052, 8, 16), collarMat);
-    dogCollar.position.set(0, 0.62, -0.34);
-    dogCollar.rotation.x = 0.35;
-    const dogTag = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.025, 12), badgeMat);
-    dogTag.rotation.x = Math.PI / 2;
-    dogTag.position.set(0, 0.46, -0.54);
+      const dogChest = new THREE.Mesh(new THREE.SphereGeometry(0.26, 12, 10), dogCream);
+      dogChest.position.set(0, 0.48, -0.26);
 
-    // Wide Chunky Bulldog Head + Cream Muzzle Jowls + Happy Pink Tongue + Big Cartoon Eyes!
-    const dogHead = new THREE.Mesh(new THREE.SphereGeometry(0.26, 14, 12), dogTan);
-    dogHead.scale.set(1.12, 0.96, 0.96);
-    dogHead.position.set(0, 0.78, -0.45);
-    dogHead.castShadow = true;
+      const dogCollar = new THREE.Mesh(new THREE.TorusGeometry(0.23, 0.052, 8, 16), collarMat);
+      dogCollar.position.set(0, 0.62, -0.34);
+      dogCollar.rotation.x = 0.35;
+      const dogTag = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.025, 12), badgeMat);
+      dogTag.rotation.x = Math.PI / 2;
+      dogTag.position.set(0, 0.46, -0.54);
 
-    const dogBlaze = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), dogCream);
-    dogBlaze.scale.set(0.65, 1.25, 0.6);
-    dogBlaze.position.set(0, 0.85, -0.64);
+      const dogHead = new THREE.Mesh(new THREE.SphereGeometry(0.26, 14, 12), dogTan);
+      dogHead.scale.set(1.12, 0.96, 0.96);
+      dogHead.position.set(0, 0.78, -0.45);
+      dogHead.castShadow = true;
 
-    const dogMuzzle = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), dogCream);
-    dogMuzzle.scale.set(1.25, 0.78, 0.82);
-    dogMuzzle.position.set(0, 0.69, -0.63);
+      const dogBlaze = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), dogCream);
+      dogBlaze.scale.set(0.65, 1.25, 0.6);
+      dogBlaze.position.set(0, 0.85, -0.64);
 
-    const dogNose = new THREE.Mesh(new THREE.SphereGeometry(0.058, 10, 8), darkMat);
-    dogNose.scale.set(1.25, 0.85, 0.9);
-    dogNose.position.set(0, 0.75, -0.76);
+      const dogMuzzle = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), dogCream);
+      dogMuzzle.scale.set(1.25, 0.78, 0.82);
+      dogMuzzle.position.set(0, 0.69, -0.63);
 
-    // Smiling open mouth + floppy pink tongue (photo-4.jpg!)
-    const dogMouth = new THREE.Mesh(new THREE.SphereGeometry(0.1, 8, 6), applyCurvedWorld(new THREE.MeshBasicMaterial({ color: 0x4a1212 })));
-    dogMouth.scale.set(1.1, 0.65, 0.6);
-    dogMouth.position.set(0, 0.62, -0.7);
-    const dogTongue = new THREE.Mesh(new THREE.CapsuleGeometry(0.05, 0.08, 6, 8), tongueMat);
-    dogTongue.rotation.x = 0.55;
-    dogTongue.position.set(0, 0.57, -0.76);
+      const dogNose = new THREE.Mesh(new THREE.SphereGeometry(0.058, 10, 8), darkMat);
+      dogNose.scale.set(1.25, 0.85, 0.9);
+      dogNose.position.set(0, 0.75, -0.76);
 
-    // Big expressive Pixar cartoon dog eyes
-    for (const sx of [-0.11, 0.11]) {
-      const ew = new THREE.Mesh(new THREE.SphereGeometry(0.06, 10, 8), whiteEyeMat);
-      ew.position.set(sx, 0.84, -0.66);
-      const ep = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 6), pupilMat);
-      ep.position.set(sx, 0.84, -0.705);
-      this.dog.add(ew, ep);
+      const dogMouth = new THREE.Mesh(new THREE.SphereGeometry(0.1, 8, 6), applyCurvedWorld(new THREE.MeshBasicMaterial({ color: 0x4a1212 })));
+      dogMouth.scale.set(1.1, 0.65, 0.6);
+      dogMouth.position.set(0, 0.62, -0.7);
+      const dogTongue = new THREE.Mesh(new THREE.CapsuleGeometry(0.05, 0.08, 6, 8), tongueMat);
+      dogTongue.rotation.x = 0.55;
+      dogTongue.position.set(0, 0.57, -0.76);
+
+      for (const sx of [-0.11, 0.11]) {
+        const ew = new THREE.Mesh(new THREE.SphereGeometry(0.06, 10, 8), whiteEyeMat);
+        ew.position.set(sx, 0.84, -0.66);
+        const ep = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 6), pupilMat);
+        ep.position.set(sx, 0.84, -0.705);
+        this.dog.add(ew, ep);
+      }
+
+      const earGeo = new THREE.CapsuleGeometry(0.065, 0.12, 6, 8);
+      const dogEarL = new THREE.Mesh(earGeo, dogEarMat);
+      dogEarL.position.set(-0.24, 0.88, -0.42);
+      dogEarL.rotation.set(0.15, 0, 0.55);
+      const dogEarR = new THREE.Mesh(earGeo, dogEarMat);
+      dogEarR.position.set(0.24, 0.88, -0.42);
+      dogEarR.rotation.set(0.15, 0, -0.55);
+
+      this.dogTail = new THREE.Mesh(new THREE.CapsuleGeometry(0.045, 0.18, 6, 8), dogCream);
+      this.dogTail.position.set(0, 0.68, 0.44);
+      this.dogTail.rotation.x = 0.65;
+
+      const dLegGeo = new THREE.CapsuleGeometry(0.08, 0.2, 6, 8);
+      const dPawGeo = new THREE.SphereGeometry(0.088, 8, 6);
+      const makeDogLeg = (lx, lz) => {
+        const g = new THREE.Group();
+        g.position.set(lx, 0.36, lz);
+        const m = new THREE.Mesh(dLegGeo, dogTan);
+        m.position.y = -0.14;
+        const paw = new THREE.Mesh(dPawGeo, dogCream);
+        paw.scale.set(1, 0.72, 1.2);
+        paw.position.set(0, -0.28, -0.03);
+        g.add(m, paw);
+        return g;
+      };
+      this.dogFL = makeDogLeg(-0.19, -0.24);
+      this.dogFR = makeDogLeg(0.19, -0.24);
+      this.dogBL = makeDogLeg(-0.19, 0.24);
+      this.dogBR = makeDogLeg(0.19, 0.24);
+
+      this.dog.add(
+        dogBody, dogChest, dogCollar, dogTag, dogHead, dogBlaze, dogMuzzle,
+        dogNose, dogMouth, dogTongue, dogEarL, dogEarR, this.dogTail,
+        this.dogFL, this.dogFR, this.dogBL, this.dogBR
+      );
     }
-
-    // Folded bulldog ears
-    const earGeo = new THREE.CapsuleGeometry(0.065, 0.12, 6, 8);
-    const dogEarL = new THREE.Mesh(earGeo, dogEarMat);
-    dogEarL.position.set(-0.24, 0.88, -0.42);
-    dogEarL.rotation.set(0.15, 0, 0.55);
-    const dogEarR = new THREE.Mesh(earGeo, dogEarMat);
-    dogEarR.position.set(0.24, 0.88, -0.42);
-    dogEarR.rotation.set(0.15, 0, -0.55);
-
-    this.dogTail = new THREE.Mesh(new THREE.CapsuleGeometry(0.045, 0.18, 6, 8), dogCream);
-    this.dogTail.position.set(0, 0.68, 0.44);
-    this.dogTail.rotation.x = 0.65;
-
-    // 4 Sturdy Bulldog Paws
-    const dLegGeo = new THREE.CapsuleGeometry(0.08, 0.2, 6, 8);
-    const dPawGeo = new THREE.SphereGeometry(0.088, 8, 6);
-    const makeDogLeg = (lx, lz) => {
-      const g = new THREE.Group();
-      g.position.set(lx, 0.36, lz);
-      const m = new THREE.Mesh(dLegGeo, dogTan);
-      m.position.y = -0.14;
-      const paw = new THREE.Mesh(dPawGeo, dogCream);
-      paw.scale.set(1, 0.72, 1.2);
-      paw.position.set(0, -0.28, -0.03);
-      g.add(m, paw);
-      return g;
-    };
-    this.dogFL = makeDogLeg(-0.19, -0.24);
-    this.dogFR = makeDogLeg(0.19, -0.24);
-    this.dogBL = makeDogLeg(-0.19, 0.24);
-    this.dogBR = makeDogLeg(0.19, 0.24);
-
-    this.dog.add(
-      dogBody, dogChest, dogCollar, dogTag, dogHead, dogBlaze, dogMuzzle,
-      dogNose, dogMouth, dogTongue, dogEarL, dogEarR, this.dogTail,
-      this.dogFL, this.dogFR, this.dogBL, this.dogBR
-    );
     this.group.add(this.dog);
   }
 
@@ -1085,12 +1073,31 @@ export class ChaserEntity {
     this.group.visible = this.distanceBehind < 12.5;
     if (!this.group.visible) return;
 
-    if (!isPlaying) {
+    const runRate = THREE.MathUtils.clamp(speed / 17.5, 1.1, 2.3);
+
+    if (this.guardAnimator) {
+      this.guardAnimator.play(isPlaying ? 'run' : 'idle', 0.14, isPlaying ? runRate : 1.0);
+      this.guardAnimator.update(dt);
+    } else if (!isPlaying) {
       this.guard.position.y = Math.abs(Math.sin(this.animTime * 2.5)) * 0.04;
       this.gLeftLeg.rotation.x = 0;
       this.gRightLeg.rotation.x = 0;
       this.gLeftArm.rotation.x = 0;
       this.gRightArm.rotation.x = -0.45;
+    } else {
+      this.phase += dt * (speed * 0.56);
+      const s = Math.sin(this.phase);
+      this.guard.position.y = Math.abs(Math.cos(this.phase)) * 0.14;
+      this.gLeftLeg.rotation.x = s * 0.88;
+      this.gRightLeg.rotation.x = -s * 0.88;
+      this.gLeftArm.rotation.x = -s * 0.78;
+      this.gRightArm.rotation.x = s * 0.65 - 0.5;
+    }
+
+    if (this.dogAnimator) {
+      this.dogAnimator.play(isPlaying ? 'run' : 'idle', 0.14, isPlaying ? runRate * 1.2 : 1.0);
+      this.dogAnimator.update(dt);
+    } else if (!isPlaying) {
       this.dog.position.y = Math.abs(Math.sin(this.animTime * 7)) * 0.06;
       this.dog.rotation.x = 0;
       this.dogTail.rotation.z = Math.sin(this.animTime * 16) * 0.45;
@@ -1098,26 +1105,18 @@ export class ChaserEntity {
       this.dogFR.rotation.x = 0;
       this.dogBL.rotation.x = 0;
       this.dogBR.rotation.x = 0;
-      return;
+    } else {
+      if (this.guardAnimator) this.phase += dt * (speed * 0.56);
+      const dp = this.phase * 1.45;
+      const ds = Math.sin(dp);
+      this.dog.position.y = Math.abs(ds) * 0.22;
+      this.dog.rotation.x = Math.cos(dp) * 0.14;
+      this.dogFL.rotation.x = ds * 0.85;
+      this.dogFR.rotation.x = ds * 0.75 + 0.15;
+      this.dogBL.rotation.x = -ds * 0.85;
+      this.dogBR.rotation.x = -ds * 0.75 - 0.15;
+      this.dogTail.rotation.z = Math.sin(dp * 1.8) * 0.48;
     }
-
-    this.phase += dt * (speed * 0.56);
-    const s = Math.sin(this.phase);
-    this.guard.position.y = Math.abs(Math.cos(this.phase)) * 0.14;
-    this.gLeftLeg.rotation.x = s * 0.88;
-    this.gRightLeg.rotation.x = -s * 0.88;
-    this.gLeftArm.rotation.x = -s * 0.78;
-    this.gRightArm.rotation.x = s * 0.65 - 0.5;
-
-    const dp = this.phase * 1.45;
-    const ds = Math.sin(dp);
-    this.dog.position.y = Math.abs(ds) * 0.22;
-    this.dog.rotation.x = Math.cos(dp) * 0.14;
-    this.dogFL.rotation.x = ds * 0.85;
-    this.dogFR.rotation.x = ds * 0.75 + 0.15;
-    this.dogBL.rotation.x = -ds * 0.85;
-    this.dogBR.rotation.x = -ds * 0.75 - 0.15;
-    this.dogTail.rotation.z = Math.sin(dp * 1.8) * 0.48;
   }
 }
 
@@ -1136,10 +1135,10 @@ function getCommonAssets() {
   const coinRimMat = applyCurvedWorld(
     new THREE.MeshStandardMaterial({
       color: 0xffd028,
-      emissive: 0xc26d04,
-      emissiveIntensity: 0.34,
-      metalness: 0.88,
-      roughness: 0.18,
+      emissive: 0xc87d08,
+      emissiveIntensity: 0.32,
+      metalness: 0.9,
+      roughness: 0.2,
     })
   );
 
@@ -1216,24 +1215,25 @@ function getTextureAssets(textures) {
   const L = PHYSICS.trainLength;
   const rLen = PHYSICS.rampLength;
 
+  // Gold Coins: exact metalness 0.90, roughness 0.20 + subtle warm emissive glow
   const coinFaceMat = applyCurvedWorld(
     new THREE.MeshStandardMaterial({
       map: textures.coinFace || null,
-      color: 0xffea70,
-      emissive: 0xc26d04,
+      color: 0xffdf55,
+      emissive: 0xc87d08,
       emissiveIntensity: 0.32,
-      metalness: 0.72,
-      roughness: 0.22,
+      metalness: 0.9,
+      roughness: 0.2,
     })
   );
 
-  // --- Shared Studio-Art Curved-World Train Materials ---
+  // Metro Trains: exact metalness 0.35, roughness 0.40
   const sideMats = textures.trainSides.map((tex) =>
     applyCurvedWorld(
       new THREE.MeshStandardMaterial({
         map: tex,
-        roughness: 0.44,
-        metalness: 0.12,
+        roughness: 0.4,
+        metalness: 0.35,
         emissive: new THREE.Color(0xffe7b3),
         emissiveMap: textures.trainSideEmissive || null,
         emissiveIntensity: 0.22,
@@ -1245,8 +1245,8 @@ function getTextureAssets(textures) {
     applyCurvedWorld(
       new THREE.MeshStandardMaterial({
         map: tex,
-        roughness: 0.42,
-        metalness: 0.12,
+        roughness: 0.4,
+        metalness: 0.35,
         emissive: new THREE.Color(0xfff4c2),
         emissiveMap: textures.trainFrontEmissive || null,
         emissiveIntensity: 0.32,
@@ -1257,19 +1257,31 @@ function getTextureAssets(textures) {
   const roofMat = applyCurvedWorld(
     new THREE.MeshStandardMaterial({
       map: textures.trainRoof,
-      bumpMap: textures.trainRoofBump || null,
-      bumpScale: 0.04,
-      roughness: 0.5,
-      metalness: 0.3,
+      normalMap: textures.trainRoofNormal || null,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      roughness: 0.4,
+      metalness: 0.35,
+    })
+  );
+
+  const trainContactAOGeo = new THREE.PlaneGeometry(W + 0.85, L + 1.1, 1, 8);
+  const trainContactAOMat = applyCurvedWorld(
+    new THREE.MeshBasicMaterial({
+      map: textures.trainContactAO || null,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
     })
   );
 
   const bottomMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.85, metalness: 0.3 }));
   const bogieMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0x26303d, roughness: 0.62, metalness: 0.65 }));
-  const wheelMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0x9aa8b8, roughness: 0.28, metalness: 0.88 }));
+  const wheelMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0x9aa8b8, roughness: 0.25, metalness: 0.85 }));
   const steelTrimMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0xc2d0de, roughness: 0.32, metalness: 0.72 }));
   const rubberMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0x18202c, roughness: 0.86, metalness: 0.08 }));
-  const acBodyMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0x9aa9b8, roughness: 0.48, metalness: 0.45 }));
+  const acBodyMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0x9aa9b8, roughness: 0.45, metalness: 0.38 }));
   const acGrilleMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0x2a3646, roughness: 0.7, metalness: 0.35 }));
   const redMarkerMat = applyCurvedWorld(new THREE.MeshBasicMaterial({ color: 0xff3b30 }));
 
@@ -1374,10 +1386,10 @@ function getTextureAssets(textures) {
   const rampMat = applyCurvedWorld(
     new THREE.MeshStandardMaterial({
       map: textures.ramp,
-      bumpMap: textures.rampBump || null,
-      bumpScale: 0.045,
-      roughness: 0.52,
-      metalness: 0.28,
+      normalMap: textures.rampNormal || null,
+      normalScale: new THREE.Vector2(0.8, 0.8),
+      roughness: 0.5,
+      metalness: 0.3,
       side: THREE.DoubleSide,
     })
   );
@@ -1387,7 +1399,7 @@ function getTextureAssets(textures) {
   const rampCurbMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0xff7a18, roughness: 0.45, metalness: 0.25 }));
 
   const barrierPostMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0x3b4754, roughness: 0.42, metalness: 0.75 }));
-  const barrierFootMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0x64707d, roughness: 0.85, metalness: 0.1 }));
+  const barrierFootMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ color: 0x64707d, roughness: 0.88, metalness: 0.05 }));
   const barrierRedMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ map: textures.barrierRed, roughness: 0.48, metalness: 0.16 }));
   const barrierYellowMat = applyCurvedWorld(new THREE.MeshStandardMaterial({ map: textures.barrierYellow, roughness: 0.46, metalness: 0.16 }));
   const amberLampMat = applyCurvedWorld(
@@ -1402,6 +1414,8 @@ function getTextureAssets(textures) {
     sideMats,
     frontMats,
     roofMat,
+    trainContactAOGeo,
+    trainContactAOMat,
     bottomMat,
     bogieMat,
     wheelMat,
@@ -1585,6 +1599,13 @@ export function createTrainMesh(textures, variantIdx, { hasRamp = false, isMovin
     }
   }
 
+  // Grounded contact-shadow darkening AO plane where train meets the track
+  const contactShadow = new THREE.Mesh(A.trainContactAOGeo, A.trainContactAOMat);
+  contactShadow.rotation.x = -Math.PI / 2;
+  contactShadow.position.y = 0.03;
+  contactShadow.renderOrder = 1;
+  group.add(contactShadow);
+
   return { group, beamMat, frontMat };
 }
 
@@ -1656,6 +1677,15 @@ export function createCoinMesh(textures = null) {
   const mesh = new THREE.Mesh(C.coinGeo, [C.coinRimMat, faceMat, faceMat]);
   mesh.castShadow = false;
   return mesh;
+}
+
+export function createCoinInstancedMesh(textures = null, maxCount = 256) {
+  const C = getCommonAssets();
+  const faceMat = textures ? getTextureAssets(textures).coinFaceMat : C.coinRimMat;
+  const inst = new THREE.InstancedMesh(C.coinGeo, [C.coinRimMat, faceMat, faceMat], maxCount);
+  inst.castShadow = false;
+  inst.receiveShadow = false;
+  return inst;
 }
 
 export function createPowerupMesh(type) {
